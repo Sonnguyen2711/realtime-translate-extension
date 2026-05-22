@@ -22,7 +22,6 @@ function RecorderPage() {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const displayStreamRef = useRef<MediaStream | null>(null);
   const audioStreamRef = useRef<MediaStream | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
 
   const startRecording = async (): Promise<void> => {
     try {
@@ -78,40 +77,22 @@ function RecorderPage() {
         mimeType ? { mimeType } : undefined
       );
 
-      chunksRef.current = [];
+    mediaRecorder.onstop = () => {
+    stopTracks(audioStream);
+    stopTracks(displayStream);
 
-      mediaRecorder.ondataavailable = (event) => {
-        if (event.data.size > 0) {
-          chunksRef.current.push(event.data);
-        }
-      };
+    audioStreamRef.current = null;
+    displayStreamRef.current = null;
+    mediaRecorderRef.current = null;
 
-      mediaRecorder.onstop = () => {
-        const blob = new Blob(chunksRef.current, {
-          type: mimeType || 'audio/webm',
-        });
+    setIsRecording(false);
+    setStatus('Stopped');
 
-        if (blob.size > 0) {
-          downloadAudioFile(blob);
-        }
-
-        chunksRef.current = [];
-
-        stopTracks(audioStream);
-        stopTracks(displayStream);
-
-        audioStreamRef.current = null;
-        displayStreamRef.current = null;
-        mediaRecorderRef.current = null;
-
-        setIsRecording(false);
-        setStatus('Stopped');
-
-        chrome.runtime.sendMessage({
-          type: 'RECORDING_STATUS_CHANGED',
-          isRecording: false,
-        });
-      };
+    chrome.runtime.sendMessage({
+        type: 'RECORDING_STATUS_CHANGED',
+        isRecording: false,
+    });
+    };
 
       audioTracks.forEach((track) => {
         track.onended = () => {
@@ -159,7 +140,6 @@ function RecorderPage() {
 
     if (mediaRecorder.state !== 'inactive') {
       setStatus('Stopping...');
-      mediaRecorder.requestData();
       mediaRecorder.stop();
     }
   };
@@ -292,27 +272,6 @@ function getSupportedAudioMimeType(): string {
   ];
 
   return mimeTypes.find((mimeType) => MediaRecorder.isTypeSupported(mimeType)) ?? '';
-}
-
-function downloadAudioFile(blob: Blob): void {
-  const timestamp = new Date()
-    .toISOString()
-    .replaceAll(':', '-')
-    .replaceAll('.', '-');
-
-  const fileName = `translate-meeting-audio-${timestamp}.webm`;
-  const url = URL.createObjectURL(blob);
-
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = fileName;
-  anchor.style.display = 'none';
-
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-
-  URL.revokeObjectURL(url);
 }
 }
 
