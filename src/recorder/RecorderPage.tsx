@@ -1,9 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
+import {
+  DEEPGRAM_ERROR_MESSAGES,
+  DeepgramWebSocketClient,
+  createDeepgramOptions,
+} from '../stt';
+import type { DeepgramConnectionState } from '../stt';
 import { startMockRealtimeConversation } from '../features/recorder/mocks/mockRealtimeConversation';
 import type { TranslationDirection } from '../features/recorder/transcript/types';
 import { useTranscriptStream } from '../features/recorder/transcript/useTranscriptStream';
 import { useTranslationStream } from '../features/recorder/translation/useTranslationStream';
 import './Recorder.css';
+
+const HAS_PCM_PIPELINE = false;
 
 const languages = [
   { label: 'English', value: 'en' },
@@ -42,9 +50,14 @@ function RecorderPage() {
     clearTranslation,
   } = useTranslationStream();
 
+  const { sourceLanguage, targetLanguage } = getLanguagesFromDirection(direction);
+  const sourceLabel = getLanguageLabel(sourceLanguage);
+  const targetLabel = getLanguageLabel(targetLanguage);
+
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const displayStreamRef = useRef<MediaStream | null>(null);
   const audioStreamRef = useRef<MediaStream | null>(null);
+  const deepgramClientRef = useRef<DeepgramWebSocketClient | null>(null);
   const stopMockConversationRef = useRef<(() => void) | null>(null);
   const conversationScrollRef = useRef<HTMLDivElement | null>(null);
   const isStartingRef = useRef(false);
@@ -53,6 +66,12 @@ function RecorderPage() {
   const cleanupMockConversation = (): void => {
     stopMockConversationRef.current?.();
     stopMockConversationRef.current = null;
+  };
+
+  const stopDeepgramSession = (): void => {
+    deepgramClientRef.current?.finalize();
+    deepgramClientRef.current?.close();
+    deepgramClientRef.current = null;
   };
 
   const cleanupMediaResources = (): void => {
@@ -78,6 +97,76 @@ function RecorderPage() {
     setStatus(nextStatus);
   };
 
+  /**
+   * Starts a Deepgram WebSocket session and routes normalized transcript events
+   * into the RMT-25 transcript stream. RMT-24 only owns the STT connection here;
+   * RMT-25 remains responsible for transcript state and rendering.
+   */
+  const startDeepgramSession = async (language: string): Promise<void> => {
+    const apiKey = await getStoredDeepgramApiKey();
+
+    if (apiKey.length === 0) {
+      throw new Error(DEEPGRAM_ERROR_MESSAGES.apiKeyMissing);
+    }
+
+    if (!HAS_PCM_PIPELINE) {
+      throw new Error(DEEPGRAM_ERROR_MESSAGES.pcmPipelineNotReady);
+    }
+
+    const deepgramClient = new DeepgramWebSocketClient(
+      createDeepgramOptions({
+        apiKey,
+        language,
+      }),
+      {
+        onStateChange: (state) => {
+          setStatus(getDeepgramStatusLabel(state));
+        },
+        onError: () => {
+          setStatus(DEEPGRAM_ERROR_MESSAGES.clientErrorStatus);
+        },
+        onTranscript: (payload) => {
+          handleTranscriptEvent({
+            id: crypto.randomUUID(),
+            text: payload.text,
+            isFinal: payload.isFinal,
+            speechFinal: payload.speechFinal,
+            timestamp: payload.receivedAt,
+            source: 'deepgram',
+          });
+        },
+      }
+    );
+
+    deepgramClientRef.current = deepgramClient;
+
+    try {
+      await deepgramClient.connect();
+
+      if (deepgramClientRef.current !== deepgramClient) {
+        deepgramClient.close();
+      }
+    } catch (error) {
+      if (deepgramClientRef.current === deepgramClient) {
+        deepgramClientRef.current = null;
+      }
+
+      deepgramClient.close();
+      setStatus(DEEPGRAM_ERROR_MESSAGES.clientErrorStatus);
+      throw error;
+    }
+  };
+
+  const startMockConversation = (): void => {
+    cleanupMockConversation();
+
+    stopMockConversationRef.current = startMockRealtimeConversation({
+      direction,
+      onTranscriptEvent: handleTranscriptEvent,
+      onTranslationEvent: handleTranslationEvent,
+    });
+  };
+
   const startRecording = async (): Promise<void> => {
     if (isStartingRef.current || isConnecting || isRecording) {
       return;
@@ -91,6 +180,7 @@ function RecorderPage() {
       clearTranscript();
       clearTranslation();
       cleanupMockConversation();
+      stopDeepgramSession();
 
       const displayMediaOptions = {
         video: {
@@ -137,15 +227,20 @@ function RecorderPage() {
       }
 
       const audioStream = new MediaStream(audioTracks);
-      const mimeType = getSupportedAudioMimeType();
+      audioStreamRef.current = audioStream;
+      displayStreamRef.current = displayStream;
 
+      const mimeType = getSupportedAudioMimeType();
       const mediaRecorder = new MediaRecorder(
         audioStream,
         mimeType ? { mimeType } : undefined
       );
 
+      mediaRecorderRef.current = mediaRecorder;
+
       mediaRecorder.onstop = () => {
         cleanupMockConversation();
+        stopDeepgramSession();
         cleanupMediaResources();
 
         if (isUnmountedRef.current) {
@@ -162,30 +257,29 @@ function RecorderPage() {
         };
       });
 
-      audioStreamRef.current = audioStream;
-      displayStreamRef.current = displayStream;
-      mediaRecorderRef.current = mediaRecorder;
-
       mediaRecorder.start(1000);
-
-      stopMockConversationRef.current = startMockRealtimeConversation({
-        direction,
-        onTranscriptEvent: handleTranscriptEvent,
-        onTranslationEvent: handleTranslationEvent,
-      });
 
       isStartingRef.current = false;
       setIsConnecting(false);
       setIsRecording(true);
       setStatus('Recording');
-
       sendRecordingStatus(true);
+
+      try {
+        await startDeepgramSession(sourceLanguage);
+      } catch (error) {
+        console.warn('[deepgram] fallback to mock conversation', error);
+        startMockConversation();
+        setStatus('Recording with mock data');
+      }
     } catch (error) {
       console.error(error);
 
       cleanupMockConversation();
+      stopDeepgramSession();
       cleanupMediaResources();
       resetRecorderState('Ready');
+      sendRecordingStatus(false);
 
       alert('You canceled source selection or Chrome blocked capture.');
     }
@@ -193,6 +287,7 @@ function RecorderPage() {
 
   const stopRecording = (): void => {
     cleanupMockConversation();
+    stopDeepgramSession();
     isStartingRef.current = false;
     setIsConnecting(false);
 
@@ -223,6 +318,7 @@ function RecorderPage() {
 
   const closeRecorderWindow = (): void => {
     cleanupMockConversation();
+    stopDeepgramSession();
 
     const mediaRecorder = mediaRecorderRef.current;
 
@@ -232,15 +328,10 @@ function RecorderPage() {
     }
 
     cleanupMediaResources();
+    resetRecorderState('Stopped');
     sendRecordingStatus(false);
     window.close();
   };
-
-  const { sourceLanguage, targetLanguage } =
-    getLanguagesFromDirection(direction);
-
-  const sourceLabel = getLanguageLabel(sourceLanguage);
-  const targetLabel = getLanguageLabel(targetLanguage);
 
   const finalConversationCards = finalTranscripts.map((transcript) => {
     const matchedTranslation = finalTranslations.find(
@@ -260,12 +351,12 @@ function RecorderPage() {
   const partialConversationCard =
     partialTranscript || partialTranslation
       ? {
-          id: 'partial-conversation-card',
-          transcriptText:
-            partialTranscript || partialTranslation?.sourceText || '',
-          translatedText: partialTranslation?.translatedText ?? '',
-          isFinal: false,
-        }
+        id: 'partial-conversation-card',
+        transcriptText:
+          partialTranscript || partialTranslation?.sourceText || '',
+        translatedText: partialTranslation?.translatedText ?? '',
+        isFinal: false,
+      }
       : null;
 
   const conversationCards = partialConversationCard
@@ -295,6 +386,7 @@ function RecorderPage() {
     return () => {
       isUnmountedRef.current = true;
       cleanupMockConversation();
+      stopDeepgramSession();
 
       const mediaRecorder = mediaRecorderRef.current;
 
@@ -498,7 +590,6 @@ function stopTracks(stream?: MediaStream): void {
 
 function getSelectedDisplaySurface(stream: MediaStream): string | undefined {
   const [videoTrack] = stream.getVideoTracks();
-
   const settings = videoTrack?.getSettings() as MediaTrackSettings & {
     displaySurface?: string;
   };
@@ -517,6 +608,69 @@ function getSupportedAudioMimeType(): string {
   return (
     mimeTypes.find((mimeType) => MediaRecorder.isTypeSupported(mimeType)) ?? ''
   );
+}
+
+function getDeepgramStatusLabel(state: DeepgramConnectionState): string {
+  switch (state) {
+    case 'connecting':
+      return 'Connecting Deepgram...';
+    case 'open':
+      return 'Deepgram connected';
+    case 'error':
+      return DEEPGRAM_ERROR_MESSAGES.clientErrorStatus;
+    case 'closed':
+      return 'Deepgram closed';
+    case 'closing':
+      return 'Closing Deepgram...';
+    case 'idle':
+    default:
+      return 'Ready';
+  }
+}
+
+async function getStoredDeepgramApiKey(): Promise<string> {
+  const localValue = getLocalStorageApiKey();
+
+  if (localValue) {
+    return localValue;
+  }
+
+  if (typeof chrome === 'undefined' || !chrome.storage?.local) {
+    return '';
+  }
+
+  return new Promise((resolve) => {
+    chrome.storage.local.get(
+      ['deepgramApiKey', 'deepgram.apiKey', 'DEEPGRAM_API_KEY'],
+      (items: Record<string, unknown>) => {
+        const runtimeError = chrome.runtime.lastError;
+
+        if (runtimeError) {
+          resolve('');
+          return;
+        }
+
+        const value =
+          items.deepgramApiKey ??
+          items['deepgram.apiKey'] ??
+          items.DEEPGRAM_API_KEY;
+
+        resolve(typeof value === 'string' ? value.trim() : '');
+      }
+    );
+  });
+}
+
+function getLocalStorageApiKey(): string {
+  try {
+    return (
+      localStorage.getItem('deepgramApiKey') ??
+      localStorage.getItem('DEEPGRAM_API_KEY') ??
+      ''
+    ).trim();
+  } catch {
+    return '';
+  }
 }
 
 function sendRecordingStatus(isRecording: boolean): void {
