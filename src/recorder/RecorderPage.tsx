@@ -20,6 +20,7 @@ function RecorderPage() {
     searchParams.get('title') ?? 'RealTime Meeting Translate';
 
   const [isRecording, setIsRecording] = useState(false);
+  const [isConnecting, setIsConnecting] = useState(false);
   const [status, setStatus] = useState('Ready');
   const [direction, setDirection] = useState<TranslationDirection>(() =>
     initialSourceLanguage === 'vi' && initialTargetLanguage === 'ja'
@@ -46,15 +47,50 @@ function RecorderPage() {
   const audioStreamRef = useRef<MediaStream | null>(null);
   const stopMockConversationRef = useRef<(() => void) | null>(null);
   const conversationScrollRef = useRef<HTMLDivElement | null>(null);
+  const isStartingRef = useRef(false);
+  const isUnmountedRef = useRef(false);
+
+  const cleanupMockConversation = (): void => {
+    stopMockConversationRef.current?.();
+    stopMockConversationRef.current = null;
+  };
+
+  const cleanupMediaResources = (): void => {
+    audioStreamRef.current?.getTracks().forEach((track) => {
+      track.onended = null;
+    });
+    displayStreamRef.current?.getTracks().forEach((track) => {
+      track.onended = null;
+    });
+
+    stopTracks(audioStreamRef.current ?? undefined);
+    stopTracks(displayStreamRef.current ?? undefined);
+
+    audioStreamRef.current = null;
+    displayStreamRef.current = null;
+    mediaRecorderRef.current = null;
+  };
+
+  const resetRecorderState = (nextStatus: string): void => {
+    isStartingRef.current = false;
+    setIsConnecting(false);
+    setIsRecording(false);
+    setStatus(nextStatus);
+  };
 
   const startRecording = async (): Promise<void> => {
+    if (isStartingRef.current || isConnecting || isRecording) {
+      return;
+    }
+
+    isStartingRef.current = true;
+    setIsConnecting(true);
+
     try {
       setStatus('Choose an audio source...');
       clearTranscript();
       clearTranslation();
-
-      stopMockConversationRef.current?.();
-      stopMockConversationRef.current = null;
+      cleanupMockConversation();
 
       const displayMediaOptions = {
         video: {
@@ -86,14 +122,14 @@ function RecorderPage() {
 
       if (selectedSurface === 'monitor') {
         stopTracks(displayStream);
-        setStatus('Screen audio is not supported.');
+        resetRecorderState('Screen audio is not supported.');
         alert('Cannot record monitor audio safely. Please choose a tab or window.');
         return;
       }
 
       if (audioTracks.length === 0) {
         stopTracks(displayStream);
-        setStatus('No audio track found.');
+        resetRecorderState('No audio track found.');
         alert(
           'No audio track found. Please enable audio sharing when selecting a source.'
         );
@@ -109,23 +145,15 @@ function RecorderPage() {
       );
 
       mediaRecorder.onstop = () => {
-        stopMockConversationRef.current?.();
-        stopMockConversationRef.current = null;
+        cleanupMockConversation();
+        cleanupMediaResources();
 
-        stopTracks(audioStream);
-        stopTracks(displayStream);
+        if (isUnmountedRef.current) {
+          return;
+        }
 
-        audioStreamRef.current = null;
-        displayStreamRef.current = null;
-        mediaRecorderRef.current = null;
-
-        setIsRecording(false);
-        setStatus('Stopped');
-
-        chrome.runtime.sendMessage({
-          type: 'RECORDING_STATUS_CHANGED',
-          isRecording: false,
-        });
+        resetRecorderState('Stopped');
+        sendRecordingStatus(false);
       };
 
       audioTracks.forEach((track) => {
@@ -146,59 +174,66 @@ function RecorderPage() {
         onTranslationEvent: handleTranslationEvent,
       });
 
+      isStartingRef.current = false;
+      setIsConnecting(false);
       setIsRecording(true);
       setStatus('Recording');
 
-      chrome.runtime.sendMessage({
-        type: 'RECORDING_STATUS_CHANGED',
-        isRecording: true,
-      });
+      sendRecordingStatus(true);
     } catch (error) {
       console.error(error);
 
-      stopMockConversationRef.current?.();
-      stopMockConversationRef.current = null;
-
-      setIsRecording(false);
-      setStatus('Ready');
+      cleanupMockConversation();
+      cleanupMediaResources();
+      resetRecorderState('Ready');
 
       alert('You canceled source selection or Chrome blocked capture.');
     }
   };
 
   const stopRecording = (): void => {
-    stopMockConversationRef.current?.();
-    stopMockConversationRef.current = null;
+    cleanupMockConversation();
+    isStartingRef.current = false;
+    setIsConnecting(false);
 
     const mediaRecorder = mediaRecorderRef.current;
 
     if (!mediaRecorder) {
-      stopTracks(audioStreamRef.current ?? undefined);
-      stopTracks(displayStreamRef.current ?? undefined);
-
-      audioStreamRef.current = null;
-      displayStreamRef.current = null;
-
-      setIsRecording(false);
-      setStatus('Stopped');
-
-      chrome.runtime.sendMessage({
-        type: 'RECORDING_STATUS_CHANGED',
-        isRecording: false,
-      });
-
+      cleanupMediaResources();
+      resetRecorderState('Stopped');
+      sendRecordingStatus(false);
       return;
     }
 
     if (mediaRecorder.state !== 'inactive') {
       setStatus('Stopping...');
       mediaRecorder.stop();
+      return;
     }
+
+    cleanupMediaResources();
+    resetRecorderState('Stopped');
+    sendRecordingStatus(false);
   };
 
   const clearConversation = (): void => {
     clearTranscript();
     clearTranslation();
+  };
+
+  const closeRecorderWindow = (): void => {
+    cleanupMockConversation();
+
+    const mediaRecorder = mediaRecorderRef.current;
+
+    if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+      mediaRecorder.onstop = null;
+      mediaRecorder.stop();
+    }
+
+    cleanupMediaResources();
+    sendRecordingStatus(false);
+    window.close();
   };
 
   const { sourceLanguage, targetLanguage } =
@@ -254,6 +289,25 @@ function RecorderPage() {
     finalTranslations.length,
   ]);
 
+  useEffect(() => {
+    isUnmountedRef.current = false;
+
+    return () => {
+      isUnmountedRef.current = true;
+      cleanupMockConversation();
+
+      const mediaRecorder = mediaRecorderRef.current;
+
+      if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+        mediaRecorder.onstop = null;
+        mediaRecorder.stop();
+      }
+
+      cleanupMediaResources();
+      sendRecordingStatus(false);
+    };
+  }, []);
+
   return (
     <main className="recorder-page">
       <section className="recorder-shell">
@@ -266,7 +320,9 @@ function RecorderPage() {
             <p className="recorder-subtitle">
               {isRecording
                 ? `Listening to ${meetingTitle}`
-                : 'Ready to start live translation'}
+                : isConnecting
+                  ? 'Preparing audio source'
+                  : 'Ready to start live translation'}
             </p>
           </div>
 
@@ -275,7 +331,7 @@ function RecorderPage() {
               isRecording ? 'status-chip recording' : 'status-chip stopped'
             }
           >
-            {isRecording ? 'Recording' : status}
+            {isRecording ? 'Recording' : isConnecting ? 'Connecting' : status}
           </span>
         </header>
 
@@ -293,7 +349,7 @@ function RecorderPage() {
                 onChange={(event) =>
                   setDirection(event.target.value as TranslationDirection)
                 }
-                disabled={isRecording}
+                disabled={isRecording || isConnecting}
               >
                 <option value="ja-vi">Japanese - Vietnamese</option>
                 <option value="vi-ja">Vietnamese - Japanese</option>
@@ -305,7 +361,7 @@ function RecorderPage() {
                 className="recorder-button primary"
                 type="button"
                 onClick={startRecording}
-                disabled={isRecording}
+                disabled={isRecording || isConnecting}
               >
                 Start
               </button>
@@ -314,7 +370,7 @@ function RecorderPage() {
                 className="recorder-button secondary"
                 type="button"
                 onClick={stopRecording}
-                disabled={!isRecording}
+                disabled={!isRecording && !isConnecting}
               >
                 Stop
               </button>
@@ -323,9 +379,17 @@ function RecorderPage() {
                 className="recorder-button ghost"
                 type="button"
                 onClick={clearConversation}
-                disabled={isRecording}
+                disabled={isRecording || isConnecting}
               >
                 Clear
+              </button>
+
+              <button
+                className="recorder-button ghost"
+                type="button"
+                onClick={closeRecorderWindow}
+              >
+                Close
               </button>
             </div>
           </div>
@@ -351,7 +415,7 @@ function RecorderPage() {
               <div>
                 <h2>Realtime Transcript & Translation</h2>
                 <p>
-                  {sourceLabel} → {targetLabel}
+                  {sourceLabel} - {targetLabel}
                 </p>
               </div>
 
@@ -408,7 +472,7 @@ function RecorderPage() {
         </div>
 
         <p className="recorder-footer">
-          Ready · {sourceLabel} - {targetLabel}
+          Ready - {sourceLabel} - {targetLabel}
         </p>
       </section>
     </main>
@@ -453,6 +517,23 @@ function getSupportedAudioMimeType(): string {
   return (
     mimeTypes.find((mimeType) => MediaRecorder.isTypeSupported(mimeType)) ?? ''
   );
+}
+
+function sendRecordingStatus(isRecording: boolean): void {
+  const sendMessage = globalThis.chrome?.runtime?.sendMessage;
+
+  if (!sendMessage) {
+    return;
+  }
+
+  try {
+    sendMessage({
+      type: 'RECORDING_STATUS_CHANGED',
+      isRecording,
+    });
+  } catch (error) {
+    console.warn('Unable to send recorder status.', error);
+  }
 }
 
 export default RecorderPage;

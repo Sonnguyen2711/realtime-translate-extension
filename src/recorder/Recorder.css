@@ -28,9 +28,10 @@
 html,
 body {
   margin: 0;
-  width: 460px;
-  min-height: 560px;
-  overflow: hidden;
+  width: 100%;
+  min-width: 0;
+  min-height: 100%;
+  overflow: auto;
   font-family:
     Inter,
     system-ui,
@@ -42,11 +43,18 @@ body {
   color: var(--text-main);
 }
 
+#root {
+  width: 100%;
+  min-width: 0;
+  min-height: 100vh;
+}
+
 .recorder-page {
-  width: 460px;
-  min-height: 560px;
-  padding: 18px;
-  overflow: hidden;
+  width: 100%;
+  min-width: 0;
+  min-height: 100vh;
+  padding: clamp(10px, 3vw, 18px);
+  overflow: auto;
   background:
     radial-gradient(circle at top left, rgba(225, 29, 46, 0.11), transparent 35%),
     linear-gradient(180deg, #fffafa 0%, #fff1f2 100%);
@@ -54,8 +62,9 @@ body {
 
 .recorder-shell {
   width: 100%;
-  max-width: 430px;
+  max-width: min(430px, 100%);
   margin: 0 auto;
+  min-width: 0;
 }
 
 .recorder-header {
@@ -64,6 +73,7 @@ body {
   justify-content: space-between;
   gap: 14px;
   margin-bottom: 14px;
+  min-width: 0;
 }
 
 .recorder-header > div {
@@ -81,11 +91,12 @@ body {
 
 .recorder-title {
   margin: 0;
-  font-size: 20px;
+  font-size: clamp(17px, 5vw, 20px);
   line-height: 1.1;
   font-weight: 900;
   color: var(--red-main);
   letter-spacing: -0.035em;
+  overflow-wrap: anywhere;
 }
 
 .recorder-subtitle {
@@ -139,13 +150,13 @@ body {
 }
 
 .recorder-card {
-  max-height: calc(100vh - 116px);
-  overflow: hidden;
+  max-height: none;
+  overflow: visible;
   border: 1px solid rgba(254, 205, 211, 0.95);
   border-radius: 22px;
   background: rgba(255, 255, 255, 0.96);
   box-shadow: 0 18px 42px rgba(127, 29, 29, 0.09);
-  padding: 13px;
+  padding: clamp(10px, 2.8vw, 13px);
 }
 
 .recorder-toolbar {
@@ -199,13 +210,16 @@ body {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .recorder-button {
+  flex: 1 1 74px;
   border: 0;
   border-radius: 12px;
   min-height: 34px;
-  padding: 0 13px;
+  min-width: 0;
+  padding: 0 clamp(8px, 2vw, 13px);
   font-size: 12px;
   font-weight: 900;
   cursor: pointer;
@@ -270,6 +284,7 @@ body {
   align-items: center;
   gap: 8px;
   margin-bottom: 10px;
+  min-width: 0;
 }
 
 .language-chip {
@@ -284,6 +299,10 @@ body {
   font-size: 11px;
   font-weight: 900;
   white-space: nowrap;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .recorder-progress {
@@ -321,13 +340,14 @@ body {
 /* Transcript + Translation */
 
 .conversation-feed-panel {
-  max-height: 435px;
+  max-height: none;
   overflow: hidden;
   margin-top: 12px;
   border: 1px solid var(--red-border);
   border-radius: 18px;
   background: linear-gradient(180deg, #ffffff 0%, #fffafa 100%);
-  padding: 12px;
+  padding: clamp(10px, 2.6vw, 12px);
+  min-width: 0;
 }
 
 .conversation-feed-header {
@@ -336,14 +356,20 @@ body {
   justify-content: space-between;
   gap: 10px;
   margin-bottom: 12px;
+  min-width: 0;
+}
+
+.conversation-feed-header > div {
+  min-width: 0;
 }
 
 .conversation-feed-header h2 {
   margin: 0;
-  font-size: 14px;
+  font-size: clamp(13px, 3.8vw, 14px);
   line-height: 1.25;
   font-weight: 900;
   color: #111827;
+  overflow-wrap: anywhere;
 }
 
 .conversation-feed-header p {
@@ -359,7 +385,8 @@ body {
 }
 
 .conversation-scroll {
-  max-height: 330px;
+  max-height: min(330px, calc(100vh - 296px));
+  min-height: 116px;
   overflow-y: auto;
   padding-right: 6px;
   display: flex;
@@ -387,7 +414,7 @@ body {
 }
 
 .conversation-empty {
-  min-height: 118px;
+  min-height: 108px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -403,7 +430,7 @@ body {
 
 .conversation-card {
   border-radius: 16px;
-  padding: 12px;
+  padding: clamp(10px, 2.6vw, 12px);
   background: #ffffff;
   box-shadow: 0 8px 20px rgba(127, 29, 29, 0.06);
   transition:
@@ -472,7 +499,7 @@ body {
 .conversation-text {
   margin: 0;
   line-height: 1.6;
-  font-size: 14px;
+  font-size: clamp(12px, 3.5vw, 14px);
   font-weight: 750;
   color: #111827;
   white-space: pre-wrap;
@@ -558,6 +585,7 @@ body {
   html,
   body {
     width: 100%;
+    min-width: 0;
   }
 
   .recorder-page {
@@ -594,10 +622,101 @@ body {
   }
 
   .conversation-scroll {
-    max-height: 330px;
+    max-height: min(330px, calc(100vh - 288px));
   }
 
   .conversation-text {
     font-size: 13px;
+  }
+}
+
+@media (max-width: 360px) {
+  .recorder-header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+
+  .status-chip {
+    min-height: 28px;
+    padding: 0 10px;
+    font-size: 10px;
+  }
+
+  .direction-select {
+    min-height: 34px;
+    padding: 0 10px;
+    font-size: 12px;
+  }
+
+  .recorder-actions {
+    gap: 6px;
+  }
+
+  .recorder-button {
+    flex-basis: calc(50% - 3px);
+    min-height: 32px;
+    font-size: 11px;
+  }
+
+  .conversation-feed-header {
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .conversation-feed-header .language-chip {
+    align-self: flex-start;
+  }
+
+  .conversation-scroll {
+    max-height: min(300px, calc(100vh - 330px));
+  }
+
+  .recorder-footer {
+    font-size: 10px;
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (max-height: 560px) {
+  .recorder-page {
+    min-height: 100vh;
+    padding-top: 10px;
+    padding-bottom: 10px;
+  }
+
+  .recorder-kicker {
+    margin-bottom: 4px;
+  }
+
+  .recorder-header {
+    margin-bottom: 8px;
+  }
+
+  .recorder-toolbar {
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
+  .recorder-status-row,
+  .recorder-progress {
+    margin-bottom: 8px;
+  }
+
+  .conversation-feed-panel {
+    margin-top: 8px;
+  }
+
+  .conversation-feed-header {
+    margin-bottom: 8px;
+  }
+
+  .conversation-scroll {
+    max-height: max(120px, calc(100vh - 270px));
+  }
+
+  .recorder-footer {
+    margin-top: 7px;
   }
 }
