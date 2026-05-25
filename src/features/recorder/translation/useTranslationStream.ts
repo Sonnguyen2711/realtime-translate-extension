@@ -22,12 +22,15 @@ export function useTranslationStream() {
       }
 
       setFinalTranslations((current) => {
-        const latest = current.at(-1);
-        const isDuplicate =
-          latest?.translatedText === event.translatedText &&
-          latest.direction === event.direction &&
-          latest.source === event.source &&
-          event.timestamp - latest.timestamp <= DUPLICATE_WINDOW_MS;
+        const isDuplicate = current.some(
+          (translation) =>
+            translation.id === event.id ||
+            (translation.translatedText === event.translatedText &&
+              translation.direction === event.direction &&
+              translation.source === event.source &&
+              Math.abs(event.timestamp - translation.timestamp) <=
+                DUPLICATE_WINDOW_MS)
+        );
 
         if (isDuplicate) {
           return current;

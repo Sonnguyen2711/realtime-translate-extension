@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import './App.css';
 
 const languages = [
@@ -11,10 +11,15 @@ function App() {
   const [sourceLanguage, setSourceLanguage] = useState('ja');
   const [targetLanguage, setTargetLanguage] = useState('vi');
   const [isRunning, setIsRunning] = useState(false);
+  const [isOpeningRecorder, setIsOpeningRecorder] = useState(false);
+  const [recorderWindowId, setRecorderWindowId] = useState<number | null>(null);
 
   const isBusy = false;
+  const isStartingRef = useRef(false);
+  const recorderWindowIdRef = useRef<number | null>(null);
 
-  const canStart = !isRunning && !isBusy;
+  const isRecorderOpen = recorderWindowId !== null;
+  const canStart = !isRunning && !isBusy && !isOpeningRecorder && !isRecorderOpen;
   const canStop = isRunning && !isBusy;
 
   useEffect(() => {
@@ -31,8 +36,47 @@ function App() {
     };
   }, []);
 
+  useEffect(() => {
+    recorderWindowIdRef.current = recorderWindowId;
+  }, [recorderWindowId]);
+
+  useEffect(() => {
+    let isMounted = true;
+
+    findExistingRecorderView()
+      .then((existingRecorder) => {
+        if (!isMounted) {
+          return;
+        }
+
+        setRecorderWindowId(existingRecorder?.windowId ?? null);
+      })
+      .catch((error) => {
+        console.warn('Cannot check existing recorder window:', error);
+      });
+
+    const handleWindowRemoved = (closedWindowId: number): void => {
+      if (closedWindowId !== recorderWindowIdRef.current) {
+        return;
+      }
+
+      recorderWindowIdRef.current = null;
+      setRecorderWindowId(null);
+      setIsRunning(false);
+      setIsOpeningRecorder(false);
+      isStartingRef.current = false;
+    };
+
+    chrome.windows.onRemoved.addListener(handleWindowRemoved);
+
+    return () => {
+      isMounted = false;
+      chrome.windows.onRemoved.removeListener(handleWindowRemoved);
+    };
+  }, []);
+
   const swapLanguages = (): void => {
-    if (isBusy || isRunning) {
+    if (isBusy || isRunning || isOpeningRecorder || isRecorderOpen) {
       return;
     }
 
@@ -41,16 +85,28 @@ function App() {
   };
 
   const startSession = async (): Promise<void> => {
+    if (isStartingRef.current || isOpeningRecorder || isRunning || isRecorderOpen) {
+      return;
+    }
+
+    isStartingRef.current = true;
+    setIsOpeningRecorder(true);
+
     try {
       const recorderUrl = new URL(chrome.runtime.getURL('recorder.html'));
 
       recorderUrl.searchParams.set('sourceLanguage', sourceLanguage);
       recorderUrl.searchParams.set('targetLanguage', targetLanguage);
 
-      await openRecorderWindow(recorderUrl);
+      const openedRecorder = await openRecorderWindow(recorderUrl);
+
+      setRecorderWindowId(openedRecorder.windowId);
     } catch (error) {
       console.error('Cannot open recorder window:', error);
       alert(`Khong the mo recorder: ${getErrorMessage(error)}`);
+    } finally {
+      isStartingRef.current = false;
+      setIsOpeningRecorder(false);
     }
   };
 
@@ -61,7 +117,9 @@ function App() {
   const statusLabel = isRunning ? 'Recording audio' : 'Ready';
   const statusDescription = isRunning
     ? 'Audio recording is running in recorder window.'
-    : 'Choose languages and start translation.';
+    : isRecorderOpen
+      ? 'Recorder window is already open.'
+      : 'Choose languages and start translation.';
 
   return (
     <main className="popup">
@@ -109,7 +167,7 @@ function App() {
 
             <select
               value={sourceLanguage}
-              disabled={isBusy || isRunning}
+              disabled={isBusy || isRunning || isOpeningRecorder || isRecorderOpen}
               onChange={(event) => setSourceLanguage(event.target.value)}
             >
               {languages.map((language) => (
@@ -125,7 +183,7 @@ function App() {
             type="button"
             onClick={swapLanguages}
             aria-label="Swap languages"
-            disabled={isBusy || isRunning}
+            disabled={isBusy || isRunning || isOpeningRecorder || isRecorderOpen}
           >
             &#8644;
           </button>
@@ -135,7 +193,7 @@ function App() {
 
             <select
               value={targetLanguage}
-              disabled={isBusy || isRunning}
+              disabled={isBusy || isRunning || isOpeningRecorder || isRecorderOpen}
               onChange={(event) => setTargetLanguage(event.target.value)}
             >
               {languages.map((language) => (
@@ -170,7 +228,7 @@ function App() {
           onClick={startSession}
           disabled={!canStart}
         >
-          &#9654; {isBusy && !isRunning ? 'Starting...' : 'Start translation'}
+          &#9654; {isOpeningRecorder ? 'Opening...' : 'Start translation'}
         </button>
 
         <button
@@ -203,26 +261,36 @@ function App() {
   );
 }
 
-async function openRecorderWindow(recorderUrl: URL): Promise<void> {
-  const width = 560;
-  const height = 610;
+type RecorderView = {
+  windowId: number;
+  tabId?: number;
+};
+
+async function openRecorderWindow(recorderUrl: URL): Promise<RecorderView> {
+  const width = 430;
+  const height = 800;
   const url = recorderUrl.toString();
+  const existingRecorder = await findExistingRecorderView();
+
+  if (existingRecorder) {
+    await focusRecorderView(existingRecorder);
+    return existingRecorder;
+  }
 
   try {
-    await createRecorderPopupWindow(url, width, height);
-    return;
+    return await createRecorderPopupWindow(url, width, height);
   } catch (error) {
     console.warn('Cannot create recorder popup window, opening a tab instead:', error);
   }
 
-  await createRecorderTab(url);
+  return createRecorderTab(url);
 }
 
 function createRecorderPopupWindow(
   url: string,
   width: number,
   height: number
-): Promise<void> {
+): Promise<RecorderView> {
   return new Promise((resolve, reject) => {
     chrome.windows.create(
       {
@@ -232,7 +300,7 @@ function createRecorderPopupWindow(
         height,
         focused: true,
       },
-      () => {
+      (createdWindow) => {
         const error = chrome.runtime.lastError;
 
         if (error) {
@@ -240,20 +308,28 @@ function createRecorderPopupWindow(
           return;
         }
 
-        resolve();
+        if (createdWindow?.id === undefined) {
+          reject(new Error('Recorder window was not created.'));
+          return;
+        }
+
+        resolve({
+          windowId: createdWindow.id,
+          tabId: createdWindow.tabs?.[0]?.id,
+        });
       }
     );
   });
 }
 
-function createRecorderTab(url: string): Promise<void> {
+function createRecorderTab(url: string): Promise<RecorderView> {
   return new Promise((resolve, reject) => {
     chrome.tabs.create(
       {
         url,
         active: true,
       },
-      () => {
+      (createdTab) => {
         const error = chrome.runtime.lastError;
 
         if (error) {
@@ -261,9 +337,86 @@ function createRecorderTab(url: string): Promise<void> {
           return;
         }
 
-        resolve();
+        if (createdTab.windowId === undefined) {
+          reject(new Error('Recorder tab was not created.'));
+          return;
+        }
+
+        resolve({
+          windowId: createdTab.windowId,
+          tabId: createdTab.id,
+        });
       }
     );
+  });
+}
+
+function findExistingRecorderView(): Promise<RecorderView | null> {
+  const recorderUrl = chrome.runtime.getURL('recorder.html');
+
+  return new Promise((resolve, reject) => {
+    chrome.windows.getAll({ populate: true }, (windows) => {
+      const error = chrome.runtime.lastError;
+
+      if (error) {
+        reject(new Error(error.message));
+        return;
+      }
+
+      for (const browserWindow of windows) {
+        const recorderTab = browserWindow.tabs?.find((tab) =>
+          tab.url?.startsWith(recorderUrl)
+        );
+
+        if (browserWindow.id !== undefined && recorderTab) {
+          resolve({
+            windowId: browserWindow.id,
+            tabId: recorderTab.id,
+          });
+          return;
+        }
+      }
+
+      resolve(null);
+    });
+  });
+}
+
+async function focusRecorderView(recorderView: RecorderView): Promise<void> {
+  await focusWindow(recorderView.windowId);
+
+  if (recorderView.tabId !== undefined) {
+    await focusTab(recorderView.tabId);
+  }
+}
+
+function focusWindow(windowId: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    chrome.windows.update(windowId, { focused: true }, () => {
+      const error = chrome.runtime.lastError;
+
+      if (error) {
+        reject(new Error(error.message));
+        return;
+      }
+
+      resolve();
+    });
+  });
+}
+
+function focusTab(tabId: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    chrome.tabs.update(tabId, { active: true }, () => {
+      const error = chrome.runtime.lastError;
+
+      if (error) {
+        reject(new Error(error.message));
+        return;
+      }
+
+      resolve();
+    });
   });
 }
 

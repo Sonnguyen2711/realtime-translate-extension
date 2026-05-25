@@ -21,11 +21,14 @@ export function useTranscriptStream() {
       }
 
       setFinalTranscripts((current) => {
-        const latest = current.at(-1);
-        const isDuplicate =
-          latest?.text === event.text &&
-          latest.source === event.source &&
-          event.timestamp - latest.timestamp <= DUPLICATE_WINDOW_MS;
+        const isDuplicate = current.some(
+          (transcript) =>
+            transcript.id === event.id ||
+            (transcript.text === event.text &&
+              transcript.source === event.source &&
+              Math.abs(event.timestamp - transcript.timestamp) <=
+                DUPLICATE_WINDOW_MS)
+        );
 
         if (isDuplicate) {
           return current;
