@@ -1,5 +1,9 @@
-import { useRef, useState } from 'react';
-import './recorder.css';
+import { useEffect, useRef, useState } from 'react';
+import { startMockRealtimeConversation } from '../features/recorder/mocks/mockRealtimeConversation';
+import type { TranslationDirection } from '../features/recorder/transcript/types';
+import { useTranscriptStream } from '../features/recorder/transcript/useTranscriptStream';
+import { useTranslationStream } from '../features/recorder/translation/useTranslationStream';
+import './Recorder.css';
 
 const languages = [
   { label: 'English', value: 'en' },
@@ -10,22 +14,47 @@ const languages = [
 function RecorderPage() {
   const searchParams = new URLSearchParams(window.location.search);
 
-  const sourceLanguage = searchParams.get('sourceLanguage') ?? 'ja';
-  const targetLanguage = searchParams.get('targetLanguage') ?? 'vi';
-  const meetingTitle = searchParams.get('title') ?? 'RealTime Meeting Translate';
+  const initialSourceLanguage = searchParams.get('sourceLanguage') ?? 'ja';
+  const initialTargetLanguage = searchParams.get('targetLanguage') ?? 'vi';
+  const meetingTitle =
+    searchParams.get('title') ?? 'RealTime Meeting Translate';
 
   const [isRecording, setIsRecording] = useState(false);
   const [status, setStatus] = useState('Ready');
-  const [sourceText] = useState('');
-  const [translatedText] = useState('');
+  const [direction, setDirection] = useState<TranslationDirection>(() =>
+    initialSourceLanguage === 'vi' && initialTargetLanguage === 'ja'
+      ? 'vi-ja'
+      : 'ja-vi'
+  );
+
+  const {
+    partialTranscript,
+    finalTranscripts,
+    handleTranscriptEvent,
+    clearTranscript,
+  } = useTranscriptStream();
+
+  const {
+    partialTranslation,
+    finalTranslations,
+    handleTranslationEvent,
+    clearTranslation,
+  } = useTranslationStream();
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const displayStreamRef = useRef<MediaStream | null>(null);
   const audioStreamRef = useRef<MediaStream | null>(null);
+  const stopMockConversationRef = useRef<(() => void) | null>(null);
+  const conversationScrollRef = useRef<HTMLDivElement | null>(null);
 
   const startRecording = async (): Promise<void> => {
     try {
       setStatus('Choose an audio source...');
+      clearTranscript();
+      clearTranslation();
+
+      stopMockConversationRef.current?.();
+      stopMockConversationRef.current = null;
 
       const displayMediaOptions = {
         video: {
@@ -58,14 +87,16 @@ function RecorderPage() {
       if (selectedSurface === 'monitor') {
         stopTracks(displayStream);
         setStatus('Screen audio is not supported.');
-        alert('Khong the thu am toan man hinh vi Chrome co the thu toan bo audio cua may. Hay chon tab hoac window.');
+        alert('Cannot record monitor audio safely. Please choose a tab or window.');
         return;
       }
 
       if (audioTracks.length === 0) {
         stopTracks(displayStream);
         setStatus('No audio track found.');
-        alert('Không lấy được audio. Hãy bật chia sẻ audio khi chọn nguồn.');
+        alert(
+          'No audio track found. Please enable audio sharing when selecting a source.'
+        );
         return;
       }
 
@@ -77,22 +108,25 @@ function RecorderPage() {
         mimeType ? { mimeType } : undefined
       );
 
-    mediaRecorder.onstop = () => {
-    stopTracks(audioStream);
-    stopTracks(displayStream);
+      mediaRecorder.onstop = () => {
+        stopMockConversationRef.current?.();
+        stopMockConversationRef.current = null;
 
-    audioStreamRef.current = null;
-    displayStreamRef.current = null;
-    mediaRecorderRef.current = null;
+        stopTracks(audioStream);
+        stopTracks(displayStream);
 
-    setIsRecording(false);
-    setStatus('Stopped');
+        audioStreamRef.current = null;
+        displayStreamRef.current = null;
+        mediaRecorderRef.current = null;
 
-    chrome.runtime.sendMessage({
-        type: 'RECORDING_STATUS_CHANGED',
-        isRecording: false,
-    });
-    };
+        setIsRecording(false);
+        setStatus('Stopped');
+
+        chrome.runtime.sendMessage({
+          type: 'RECORDING_STATUS_CHANGED',
+          isRecording: false,
+        });
+      };
 
       audioTracks.forEach((track) => {
         track.onended = () => {
@@ -106,6 +140,12 @@ function RecorderPage() {
 
       mediaRecorder.start(1000);
 
+      stopMockConversationRef.current = startMockRealtimeConversation({
+        direction,
+        onTranscriptEvent: handleTranscriptEvent,
+        onTranslationEvent: handleTranslationEvent,
+      });
+
       setIsRecording(true);
       setStatus('Recording');
 
@@ -115,13 +155,21 @@ function RecorderPage() {
       });
     } catch (error) {
       console.error(error);
+
+      stopMockConversationRef.current?.();
+      stopMockConversationRef.current = null;
+
       setIsRecording(false);
       setStatus('Ready');
-      alert('Bạn đã hủy chọn nguồn hoặc Chrome không cho capture.');
+
+      alert('You canceled source selection or Chrome blocked capture.');
     }
   };
 
   const stopRecording = (): void => {
+    stopMockConversationRef.current?.();
+    stopMockConversationRef.current = null;
+
     const mediaRecorder = mediaRecorderRef.current;
 
     if (!mediaRecorder) {
@@ -131,10 +179,14 @@ function RecorderPage() {
       audioStreamRef.current = null;
       displayStreamRef.current = null;
 
+      setIsRecording(false);
+      setStatus('Stopped');
+
       chrome.runtime.sendMessage({
         type: 'RECORDING_STATUS_CHANGED',
         isRecording: false,
       });
+
       return;
     }
 
@@ -144,110 +196,236 @@ function RecorderPage() {
     }
   };
 
-    const sourceLabel = getLanguageLabel(sourceLanguage);
-    const targetLabel = getLanguageLabel(targetLanguage);
+  const clearConversation = (): void => {
+    clearTranscript();
+    clearTranslation();
+  };
+
+  const { sourceLanguage, targetLanguage } =
+    getLanguagesFromDirection(direction);
+
+  const sourceLabel = getLanguageLabel(sourceLanguage);
+  const targetLabel = getLanguageLabel(targetLanguage);
+
+  const finalConversationCards = finalTranscripts.map((transcript) => {
+    const matchedTranslation = finalTranslations.find(
+      (translation) =>
+        translation.transcriptId === transcript.id ||
+        translation.sourceText === transcript.text
+    );
+
+    return {
+      id: transcript.id,
+      transcriptText: transcript.text,
+      translatedText: matchedTranslation?.translatedText ?? '',
+      isFinal: true,
+    };
+  });
+
+  const partialConversationCard =
+    partialTranscript || partialTranslation
+      ? {
+          id: 'partial-conversation-card',
+          transcriptText:
+            partialTranscript || partialTranslation?.sourceText || '',
+          translatedText: partialTranslation?.translatedText ?? '',
+          isFinal: false,
+        }
+      : null;
+
+  const conversationCards = partialConversationCard
+    ? [...finalConversationCards, partialConversationCard]
+    : finalConversationCards;
+
+  const hasConversationCards = conversationCards.length > 0;
+
+  useEffect(() => {
+    const scrollElement = conversationScrollRef.current;
+
+    if (!scrollElement) {
+      return;
+    }
+
+    scrollElement.scrollTop = scrollElement.scrollHeight;
+  }, [
+    partialTranscript,
+    partialTranslation,
+    finalTranscripts.length,
+    finalTranslations.length,
+  ]);
 
   return (
-  <main className="recorder-scene">
-    <div className="recorder-stage">
-      <p className="recorder-context-line">
-        <span className={isRecording ? 'context-dot active' : 'context-dot'} />
-        {isRecording
-          ? `Listening to ${meetingTitle}`
-          : 'Ready to start live translation'}
-      </p>
+    <main className="recorder-page">
+      <section className="recorder-shell">
+        <header className="recorder-header">
+          <div>
+            <p className="recorder-kicker">REC</p>
 
-      <section className="recorder-card-v2">
-        <div className="recorder-card-layout">
-          <div className="recorder-cover">
-            <div className="recorder-cover-icon">🎙</div>
+            <h1 className="recorder-title">{meetingTitle}</h1>
+
+            <p className="recorder-subtitle">
+              {isRecording
+                ? `Listening to ${meetingTitle}`
+                : 'Ready to start live translation'}
+            </p>
           </div>
 
-          <div className="recorder-card-content">
-            <div className="recorder-top-row">
-              <div className="recorder-title-wrap">
-                <h1>{meetingTitle}</h1>
+          <span
+            className={
+              isRecording ? 'status-chip recording' : 'status-chip stopped'
+            }
+          >
+            {isRecording ? 'Recording' : status}
+          </span>
+        </header>
+
+        <div className="recorder-card">
+          <div className="recorder-toolbar">
+            <div className="direction-control">
+              <label className="direction-label" htmlFor="direction">
+                Direction
+              </label>
+
+              <select
+                id="direction"
+                className="direction-select"
+                value={direction}
+                onChange={(event) =>
+                  setDirection(event.target.value as TranslationDirection)
+                }
+                disabled={isRecording}
+              >
+                <option value="ja-vi">Japanese - Vietnamese</option>
+                <option value="vi-ja">Vietnamese - Japanese</option>
+              </select>
+            </div>
+
+            <div className="recorder-actions">
+              <button
+                className="recorder-button primary"
+                type="button"
+                onClick={startRecording}
+                disabled={isRecording}
+              >
+                Start
+              </button>
+
+              <button
+                className="recorder-button secondary"
+                type="button"
+                onClick={stopRecording}
+                disabled={!isRecording}
+              >
+                Stop
+              </button>
+
+              <button
+                className="recorder-button ghost"
+                type="button"
+                onClick={clearConversation}
+                disabled={isRecording}
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+
+          <div className="recorder-status-row">
+            <span className="language-chip">
+              {sourceLabel} - {targetLabel}
+            </span>
+          </div>
+
+          <div className="recorder-progress">
+            <div
+              className={
+                isRecording
+                  ? 'recorder-progress-bar recording'
+                  : 'recorder-progress-bar'
+              }
+            />
+          </div>
+
+          <div className="conversation-feed-panel">
+            <div className="conversation-feed-header">
+              <div>
+                <h2>Realtime Transcript & Translation</h2>
                 <p>
                   {sourceLabel} → {targetLabel}
                 </p>
               </div>
 
-              <div className="recorder-mini-actions">
-                <button
-                  className="mini-btn start"
-                  type="button"
-                  onClick={startRecording}
-                  disabled={isRecording}
-                >
-                  Start
-                </button>
-
-                <button
-                  className="mini-btn stop"
-                  type="button"
-                  onClick={stopRecording}
-                  disabled={!isRecording}
-                >
-                  Stop
-                </button>
-
-                <button
-                  className="mini-btn close"
-                  type="button"
-                  onClick={() => window.close()}
-                  aria-label="Close"
-                  title="Close"
-                >
-                  ×
-                </button>
-              </div>
-            </div>
-
-            <div className="recorder-progress-track">
-              <span className={isRecording ? 'progress-fill active' : 'progress-fill'} />
-            </div>
-
-            <div className="transcript-feed">
-              <article className="translation-entry">
-                <div className="translation-entry-meta">
-                  <span className="final-badge">
-                    {isRecording ? 'Live' : 'Final'}
-                  </span>
-                  <span className="language-chip">
-                    {sourceLanguage} - {targetLanguage}
-                  </span>
-                  <span className="time-chip">1:06 - 1:23</span>
-                </div>
-
-                <p className="source-line">
-                  {sourceText || 'Transcript will appear here...'}
-                </p>
-
-                <div className="translation-box">
-                  <p>{translatedText || 'Translation will appear here...'}</p>
-                </div>
-              </article>
-            </div>
-
-            <div className="recorder-card-footer">
-              <span className={isRecording ? 'live-badge active' : 'live-badge'}>
-                <span />
-                {isRecording ? 'LIVE' : status}
+              <span className="language-chip">
+                {sourceLabel} / {targetLabel}
               </span>
+            </div>
 
-              <span className="lang-badge">
-                {sourceLabel} → {targetLabel}
-              </span>
+            <div className="conversation-scroll" ref={conversationScrollRef}>
+              {!hasConversationCards ? (
+                <div className="conversation-empty">
+                  Transcript and translation will appear here...
+                </div>
+              ) : (
+                conversationCards.map((card) => (
+                  <article
+                    className={
+                      card.isFinal
+                        ? 'conversation-card final'
+                        : 'conversation-card partial'
+                    }
+                    key={card.id}
+                  >
+                    <div className="conversation-card-top">
+                      <span className="conversation-status">
+                        {card.isFinal ? 'Final' : 'Partial'}
+                      </span>
+                    </div>
+
+                    <div className="conversation-block">
+                      <div className="conversation-label">
+                        Original Transcript
+                      </div>
+
+                      <p className="conversation-text transcript">
+                        {card.transcriptText || 'Waiting for transcript...'}
+                      </p>
+                    </div>
+
+                    <div className="conversation-divider" />
+
+                    <div className="conversation-block">
+                      <div className="conversation-label">Translation</div>
+
+                      <p className="conversation-text translation">
+                        {card.translatedText || 'Waiting for translation...'}
+                      </p>
+                    </div>
+                  </article>
+                ))
+              )}
             </div>
           </div>
         </div>
+
+        <p className="recorder-footer">
+          Ready · {sourceLabel} - {targetLabel}
+        </p>
       </section>
-    </div>
-  </main>
-);
+    </main>
+  );
+}
 
 function getLanguageLabel(value: string): string {
   return languages.find((language) => language.value === value)?.label ?? value;
+}
+
+function getLanguagesFromDirection(direction: TranslationDirection): {
+  sourceLanguage: string;
+  targetLanguage: string;
+} {
+  return direction === 'ja-vi'
+    ? { sourceLanguage: 'ja', targetLanguage: 'vi' }
+    : { sourceLanguage: 'vi', targetLanguage: 'ja' };
 }
 
 function stopTracks(stream?: MediaStream): void {
@@ -256,6 +434,7 @@ function stopTracks(stream?: MediaStream): void {
 
 function getSelectedDisplaySurface(stream: MediaStream): string | undefined {
   const [videoTrack] = stream.getVideoTracks();
+
   const settings = videoTrack?.getSettings() as MediaTrackSettings & {
     displaySurface?: string;
   };
@@ -271,8 +450,9 @@ function getSupportedAudioMimeType(): string {
     'video/webm',
   ];
 
-  return mimeTypes.find((mimeType) => MediaRecorder.isTypeSupported(mimeType)) ?? '';
-}
+  return (
+    mimeTypes.find((mimeType) => MediaRecorder.isTypeSupported(mimeType)) ?? ''
+  );
 }
 
 export default RecorderPage;
