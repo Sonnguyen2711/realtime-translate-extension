@@ -19,5 +19,13 @@
     "48": "icons/icons/icon48.png",
     "128": "icons/icons/icon128.png"
   },
-  "permissions": ["storage"]
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "https://api.groq.com/*",
+    "https://api.openai.com/*",
+    "http://localhost/*",
+    "http://localhost:*/*"
+  ]
 }
