@@ -10,6 +10,11 @@ import type { TranslationDirection } from '../features/recorder/transcript/types
 import { useTranscriptStream } from '../features/recorder/transcript/useTranscriptStream';
 import { useTranslationStream } from '../features/recorder/translation/useTranslationStream';
 import './Recorder.css';
+import {
+  loadTranslatorSettings,
+  type TranslatorSettings,
+} from '../features/translator/translatorSettings';
+import { useTranslationRouter } from '../features/translator/useTranslationRouter';
 
 const HAS_PCM_PIPELINE = false;
 
@@ -30,6 +35,10 @@ function RecorderPage() {
   const [isRecording, setIsRecording] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
   const [status, setStatus] = useState('Ready');
+
+  const [translatorSettings, setTranslatorSettings] =
+    useState<TranslatorSettings | null>(null);
+
   const [direction, setDirection] = useState<TranslationDirection>(() =>
     initialSourceLanguage === 'vi' && initialTargetLanguage === 'ja'
       ? 'vi-ja'
@@ -54,6 +63,19 @@ function RecorderPage() {
   const sourceLabel = getLanguageLabel(sourceLanguage);
   const targetLabel = getLanguageLabel(targetLanguage);
 
+  const { translateTranscriptEvent, cleanupTranslationRouter } =
+    useTranslationRouter({
+      translatorSettings,
+      direction,
+      sourceLanguage,
+      targetLanguage,
+      onTranslationEvent: handleTranslationEvent,
+      onError: (message) => {
+        console.warn('Translator error:', message);
+        setStatus(`Translator error: ${message}`);
+      },
+    });
+
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const displayStreamRef = useRef<MediaStream | null>(null);
   const audioStreamRef = useRef<MediaStream | null>(null);
@@ -63,9 +85,29 @@ function RecorderPage() {
   const isStartingRef = useRef(false);
   const isUnmountedRef = useRef(false);
 
+  useEffect(() => {
+    let isMounted = true;
+
+    loadTranslatorSettings()
+      .then((settings) => {
+        if (isMounted) {
+          setTranslatorSettings(settings);
+        }
+      })
+      .catch((error) => {
+        console.warn('Cannot load translator settings:', error);
+        setStatus('Cannot load translator settings.');
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
   const cleanupMockConversation = (): void => {
     stopMockConversationRef.current?.();
     stopMockConversationRef.current = null;
+    cleanupTranslationRouter();
   };
 
   const stopDeepgramSession = (): void => {
@@ -126,14 +168,17 @@ function RecorderPage() {
           setStatus(DEEPGRAM_ERROR_MESSAGES.clientErrorStatus);
         },
         onTranscript: (payload) => {
-          handleTranscriptEvent({
+          const transcriptEvent = {
             id: crypto.randomUUID(),
             text: payload.text,
             isFinal: payload.isFinal,
             speechFinal: payload.speechFinal,
             timestamp: payload.receivedAt,
-            source: 'deepgram',
-          });
+            source: 'deepgram' as const,
+          };
+
+          handleTranscriptEvent(transcriptEvent);
+          void translateTranscriptEvent(transcriptEvent);
         },
       }
     );
@@ -162,13 +207,44 @@ function RecorderPage() {
 
     stopMockConversationRef.current = startMockRealtimeConversation({
       direction,
-      onTranscriptEvent: handleTranscriptEvent,
-      onTranslationEvent: handleTranslationEvent,
+      onTranscriptEvent: (transcriptEvent) => {
+        handleTranscriptEvent(transcriptEvent);
+        void translateTranscriptEvent(transcriptEvent);
+      },
+
+      onTranslationEvent: () => undefined,
     });
   };
 
   const startRecording = async (): Promise<void> => {
     if (isStartingRef.current || isConnecting || isRecording) {
+      return;
+    }
+
+    if (!translatorSettings) {
+      resetRecorderState('Translator settings are not ready.');
+      alert('Translator settings are not ready.');
+      return;
+    }
+
+    if (!translatorSettings.apiKey.trim()) {
+      resetRecorderState('Missing translator API key.');
+      alert('Please input translator API key in popup.');
+      return;
+    }
+
+    if (!translatorSettings.model.trim()) {
+      resetRecorderState('Missing translator model.');
+      alert('Please input translator model in popup.');
+      return;
+    }
+
+    if (
+      translatorSettings.mode === 'custom' &&
+      !translatorSettings.baseUrl.trim()
+    ) {
+      resetRecorderState('Missing custom translator base URL.');
+      alert('Please input custom translator Base URL in popup.');
       return;
     }
 
@@ -312,6 +388,7 @@ function RecorderPage() {
   };
 
   const clearConversation = (): void => {
+    cleanupTranslationRouter();
     clearTranscript();
     clearTranslation();
   };

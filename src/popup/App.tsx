@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import './App.css';
 
+import {
+  DEFAULT_TRANSLATOR_SETTINGS,
+  loadTranslatorSettings,
+  saveTranslatorSettings,
+  type TranslatorSettings,
+} from '../features/translator/translatorSettings';
+
 const languages = [
   { label: 'English', value: 'en' },
   { label: 'Vietnamese', value: 'vi' },
@@ -14,9 +21,30 @@ function App() {
   const [isOpeningRecorder, setIsOpeningRecorder] = useState(false);
   const [recorderWindowId, setRecorderWindowId] = useState<number | null>(null);
 
+  const [translatorSettings, setTranslatorSettings] =
+    useState<TranslatorSettings>(DEFAULT_TRANSLATOR_SETTINGS);
+
   const isBusy = false;
   const isStartingRef = useRef(false);
   const recorderWindowIdRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    let isMounted = true;
+
+    loadTranslatorSettings()
+      .then((settings) => {
+        if (isMounted) {
+          setTranslatorSettings(settings);
+        }
+      })
+      .catch((error) => {
+        console.warn('Cannot load translator settings:', error);
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
 
   const isRecorderOpen = recorderWindowId !== null;
   const canStart = !isRunning && !isBusy && !isOpeningRecorder && !isRecorderOpen;
@@ -86,6 +114,24 @@ function App() {
 
   const startSession = async (): Promise<void> => {
     if (isStartingRef.current || isOpeningRecorder || isRunning || isRecorderOpen) {
+      return;
+    }
+
+    if (!translatorSettings.apiKey.trim()) {
+      alert('Vui lòng nhập API key cho translator.');
+      return;
+    }
+
+    if (!translatorSettings.model.trim()) {
+      alert('Vui lòng nhập model cho translator.');
+      return;
+    }
+
+    if (
+      translatorSettings.mode === 'custom' &&
+      !translatorSettings.baseUrl.trim()
+    ) {
+      alert('Vui lòng nhập Base URL cho custom translator.');
       return;
     }
 
@@ -204,6 +250,113 @@ function App() {
             </select>
           </label>
         </div>
+      </section>
+
+      <section className="card">
+        <p className="section-label">Translator provider</p>
+
+        <label className="field">
+          <span>Mode</span>
+
+          <select
+            value={translatorSettings.mode}
+            disabled={isBusy || isRunning || isOpeningRecorder || isRecorderOpen}
+            onChange={(event) => {
+              const mode = event.target.value;
+
+              if (mode === 'default') {
+                const next: TranslatorSettings = {
+                  mode: 'default',
+                  provider: 'groq',
+                  model: 'llama-3.3-70b-versatile',
+                  apiKey: translatorSettings.apiKey,
+                };
+
+                setTranslatorSettings(next);
+                void saveTranslatorSettings(next);
+                return;
+              }
+
+              const next: TranslatorSettings = {
+                mode: 'custom',
+                provider: 'openai-compatible',
+                baseUrl: 'https://api.openai.com/v1',
+                model: '',
+                apiKey: translatorSettings.apiKey,
+              };
+
+              setTranslatorSettings(next);
+              void saveTranslatorSettings(next);
+            }}
+          >
+            <option value="default">Default - Groq</option>
+            <option value="custom">Custom - OpenAI compatible</option>
+          </select>
+        </label>
+
+        {translatorSettings.mode === 'custom' && (
+          <label className="field">
+            <span>Base URL</span>
+
+            <input
+              value={translatorSettings.baseUrl}
+              disabled={isBusy || isRunning || isOpeningRecorder || isRecorderOpen}
+              placeholder="https://api.openai.com/v1"
+              onChange={(event) => {
+                const next: TranslatorSettings = {
+                  ...translatorSettings,
+                  baseUrl: event.target.value,
+                };
+
+                setTranslatorSettings(next);
+                void saveTranslatorSettings(next);
+              }}
+            />
+          </label>
+        )}
+
+        <label className="field">
+          <span>Model</span>
+
+          <input
+            value={translatorSettings.model}
+            disabled={isBusy || isRunning || isOpeningRecorder || isRecorderOpen}
+            placeholder={
+              translatorSettings.mode === 'default'
+                ? 'llama-3.3-70b-versatile'
+                : 'gpt-4o-mini'
+            }
+            onChange={(event) => {
+              const next: TranslatorSettings = {
+                ...translatorSettings,
+                model: event.target.value,
+              };
+
+              setTranslatorSettings(next);
+              void saveTranslatorSettings(next);
+            }}
+          />
+        </label>
+
+        <label className="field">
+          <span>API key</span>
+
+          <input
+            type="password"
+            value={translatorSettings.apiKey}
+            disabled={isBusy || isRunning || isOpeningRecorder || isRecorderOpen}
+            placeholder="API key"
+            onChange={(event) => {
+              const next: TranslatorSettings = {
+                ...translatorSettings,
+                apiKey: event.target.value,
+              };
+
+              setTranslatorSettings(next);
+              void saveTranslatorSettings(next);
+            }}
+          />
+        </label>
       </section>
 
       <section className="card status-card">
