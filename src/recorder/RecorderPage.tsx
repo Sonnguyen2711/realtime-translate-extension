@@ -15,8 +15,10 @@ import {
   type TranslatorSettings,
 } from '../features/translator/translatorSettings';
 import { useTranslationRouter } from '../features/translator/useTranslationRouter';
-
-const HAS_PCM_PIPELINE = false;
+import { createPcmAudioPipeline } from './audio/pcmAudioPipeline';
+import type { PcmAudioPipeline } from './audio/pcmTypes';
+import { PCM_AUDIO } from './audio/pcmConstants';
+import { RUNTIME_MESSAGE_TYPE } from '../shared/constants';
 
 const languages = [
   { label: 'English', value: 'en' },
@@ -76,14 +78,16 @@ function RecorderPage() {
       },
     });
 
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioPipelineRef = useRef<PcmAudioPipeline | null>(null);
   const displayStreamRef = useRef<MediaStream | null>(null);
   const audioStreamRef = useRef<MediaStream | null>(null);
   const deepgramClientRef = useRef<DeepgramWebSocketClient | null>(null);
   const stopMockConversationRef = useRef<(() => void) | null>(null);
   const conversationScrollRef = useRef<HTMLDivElement | null>(null);
   const isStartingRef = useRef(false);
+  const isStoppingRef = useRef(false);
   const isUnmountedRef = useRef(false);
+  const pcmChunkCountRef = useRef(0);
 
   useEffect(() => {
     let isMounted = true;
@@ -116,7 +120,18 @@ function RecorderPage() {
     deepgramClientRef.current = null;
   };
 
-  const cleanupMediaResources = (): void => {
+  const cleanupMediaResources = async (): Promise<void> => {
+    const audioPipeline = audioPipelineRef.current;
+    audioPipelineRef.current = null;
+
+    if (audioPipeline) {
+      try {
+        await audioPipeline.stop();
+      } catch (error) {
+        console.warn('[Recorder] Failed to stop PCM audio pipeline:', error);
+      }
+    }
+
     audioStreamRef.current?.getTracks().forEach((track) => {
       track.onended = null;
     });
@@ -129,7 +144,7 @@ function RecorderPage() {
 
     audioStreamRef.current = null;
     displayStreamRef.current = null;
-    mediaRecorderRef.current = null;
+    pcmChunkCountRef.current = 0;
   };
 
   const resetRecorderState = (nextStatus: string): void => {
@@ -149,10 +164,6 @@ function RecorderPage() {
 
     if (apiKey.length === 0) {
       throw new Error(DEEPGRAM_ERROR_MESSAGES.apiKeyMissing);
-    }
-
-    if (!HAS_PCM_PIPELINE) {
-      throw new Error(DEEPGRAM_ERROR_MESSAGES.pcmPipelineNotReady);
     }
 
     const deepgramClient = new DeepgramWebSocketClient(
@@ -306,40 +317,47 @@ function RecorderPage() {
       audioStreamRef.current = audioStream;
       displayStreamRef.current = displayStream;
 
-      const mimeType = getSupportedAudioMimeType();
-      const mediaRecorder = new MediaRecorder(
-        audioStream,
-        mimeType ? { mimeType } : undefined
-      );
+      const audioPipeline = await createPcmAudioPipeline(audioStream, {
+        chunkDurationMs: PCM_AUDIO.DEFAULT_CHUNK_DURATION_MS,
+        onChunk: (chunk) => {
+          pcmChunkCountRef.current += 1;
 
-      mediaRecorderRef.current = mediaRecorder;
+          if (
+            pcmChunkCountRef.current === 1 ||
+            pcmChunkCountRef.current % PCM_AUDIO.LOG_EVERY_N_CHUNKS === 0
+          ) {
+            console.debug('[Recorder] PCM chunk generated:', {
+              sequence: chunk.sequence,
+              byteLength: chunk.byteLength,
+              sampleRate: chunk.sampleRate,
+              durationMs: chunk.durationMs,
+            });
+          }
+        },
+        onError: (error) => {
+          if (isStoppingRef.current) {
+            return;
+          }
 
-      mediaRecorder.onstop = () => {
-        cleanupMockConversation();
-        stopDeepgramSession();
-        cleanupMediaResources();
+          console.error('[Recorder] PCM audio pipeline error:', error);
+          setStatus('PCM audio pipeline error.');
+          void stopRecording();
+        },
+      });
 
-        if (isUnmountedRef.current) {
-          return;
-        }
-
-        resetRecorderState('Stopped');
-        sendRecordingStatus(false);
-      };
+      audioPipelineRef.current = audioPipeline;
 
       audioTracks.forEach((track) => {
         track.onended = () => {
-          stopRecording();
+          void stopRecording();
         };
       });
-
-      mediaRecorder.start(1000);
 
       isStartingRef.current = false;
       setIsConnecting(false);
       setIsRecording(true);
       setStatus('Recording');
-      sendRecordingStatus(true);
+      void notifyRecordingStatusChanged(true);
 
       try {
         await startDeepgramSession(sourceLanguage);
@@ -353,38 +371,30 @@ function RecorderPage() {
 
       cleanupMockConversation();
       stopDeepgramSession();
-      cleanupMediaResources();
+      await cleanupMediaResources();
       resetRecorderState('Ready');
-      sendRecordingStatus(false);
+      void notifyRecordingStatusChanged(false);
 
       alert('You canceled source selection or Chrome blocked capture.');
     }
   };
 
-  const stopRecording = (): void => {
+  const stopRecording = async (): Promise<void> => {
+    if (isStoppingRef.current) {
+      return;
+    }
+
+    isStoppingRef.current = true;
+    setStatus('Stopping...');
     cleanupMockConversation();
     stopDeepgramSession();
     isStartingRef.current = false;
     setIsConnecting(false);
 
-    const mediaRecorder = mediaRecorderRef.current;
-
-    if (!mediaRecorder) {
-      cleanupMediaResources();
-      resetRecorderState('Stopped');
-      sendRecordingStatus(false);
-      return;
-    }
-
-    if (mediaRecorder.state !== 'inactive') {
-      setStatus('Stopping...');
-      mediaRecorder.stop();
-      return;
-    }
-
-    cleanupMediaResources();
+    await cleanupMediaResources();
     resetRecorderState('Stopped');
-    sendRecordingStatus(false);
+    void notifyRecordingStatusChanged(false);
+    isStoppingRef.current = false;
   };
 
   const clearConversation = (): void => {
@@ -396,17 +406,9 @@ function RecorderPage() {
   const closeRecorderWindow = (): void => {
     cleanupMockConversation();
     stopDeepgramSession();
-
-    const mediaRecorder = mediaRecorderRef.current;
-
-    if (mediaRecorder && mediaRecorder.state !== 'inactive') {
-      mediaRecorder.onstop = null;
-      mediaRecorder.stop();
-    }
-
-    cleanupMediaResources();
+    void cleanupMediaResources();
     resetRecorderState('Stopped');
-    sendRecordingStatus(false);
+    void notifyRecordingStatusChanged(false);
     window.close();
   };
 
@@ -464,16 +466,8 @@ function RecorderPage() {
       isUnmountedRef.current = true;
       cleanupMockConversation();
       stopDeepgramSession();
-
-      const mediaRecorder = mediaRecorderRef.current;
-
-      if (mediaRecorder && mediaRecorder.state !== 'inactive') {
-        mediaRecorder.onstop = null;
-        mediaRecorder.stop();
-      }
-
-      cleanupMediaResources();
-      sendRecordingStatus(false);
+      void cleanupMediaResources();
+      void notifyRecordingStatusChanged(false);
     };
   }, []);
 
@@ -538,7 +532,7 @@ function RecorderPage() {
               <button
                 className="recorder-button secondary"
                 type="button"
-                onClick={stopRecording}
+                onClick={() => void stopRecording()}
                 disabled={!isRecording && !isConnecting}
               >
                 Stop
@@ -674,19 +668,6 @@ function getSelectedDisplaySurface(stream: MediaStream): string | undefined {
   return settings?.displaySurface;
 }
 
-function getSupportedAudioMimeType(): string {
-  const mimeTypes = [
-    'audio/webm;codecs=opus',
-    'audio/webm',
-    'video/webm;codecs=opus',
-    'video/webm',
-  ];
-
-  return (
-    mimeTypes.find((mimeType) => MediaRecorder.isTypeSupported(mimeType)) ?? ''
-  );
-}
-
 function getDeepgramStatusLabel(state: DeepgramConnectionState): string {
   switch (state) {
     case 'connecting':
@@ -750,7 +731,9 @@ function getLocalStorageApiKey(): string {
   }
 }
 
-function sendRecordingStatus(isRecording: boolean): void {
+async function notifyRecordingStatusChanged(
+  isRecording: boolean
+): Promise<void> {
   const sendMessage = globalThis.chrome?.runtime?.sendMessage;
 
   if (!sendMessage) {
@@ -758,12 +741,20 @@ function sendRecordingStatus(isRecording: boolean): void {
   }
 
   try {
-    sendMessage({
-      type: 'RECORDING_STATUS_CHANGED',
+    await sendMessage({
+      type: RUNTIME_MESSAGE_TYPE.RECORDING_STATUS_CHANGED,
       isRecording,
+      payload: { isRecording },
     });
-  } catch (error) {
-    console.warn('Unable to send recorder status.', error);
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+
+    if (message.includes('Receiving end does not exist')) {
+      console.debug('[Recorder] No runtime receiver for recording status update.');
+      return;
+    }
+
+    console.warn('[Recorder] Failed to notify recording status update:', error);
   }
 }
 
