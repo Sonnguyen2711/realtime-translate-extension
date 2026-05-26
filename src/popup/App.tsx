@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { RUNTIME_MESSAGE_TYPE } from '../shared/constants';
 import './App.css';
 
 import {
@@ -52,7 +53,7 @@ function App() {
 
   useEffect(() => {
     const handleMessage = (message: { type?: string; isRecording?: boolean }) => {
-      if (message.type === 'RECORDING_STATUS_CHANGED') {
+      if (message.type === RUNTIME_MESSAGE_TYPE.RECORDING_STATUS_CHANGED) {
         setIsRunning(Boolean(message.isRecording));
       }
     };
