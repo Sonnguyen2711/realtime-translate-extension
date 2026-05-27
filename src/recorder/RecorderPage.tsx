@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   DEEPGRAM_ERROR_MESSAGES,
   DeepgramWebSocketClient,
@@ -23,6 +23,7 @@ import { RUNTIME_MESSAGE_TYPE } from '../shared/constants';
 import './Recorder.css';
 import {
   normalizeDeepgramSettings,
+  loadDeepgramSettings,
   type DeepgramSettings,
 } from '../stt/deepgramSettings';
 
@@ -39,9 +40,11 @@ function RecorderPage() {
   const initialSourceLanguage = searchParams.get('sourceLanguage') ?? 'ja';
   const initialTargetLanguage = searchParams.get('targetLanguage') ?? 'vi';
   const initialDeepgramModel = searchParams.get('deepgramModel');
-  const initialDeepgramSettings = normalizeDeepgramSettings({
-    model: initialDeepgramModel,
-  });
+  const [initialDeepgramSettings] = useState<DeepgramSettings>(() =>
+    normalizeDeepgramSettings({
+      model: initialDeepgramModel,
+    })
+  );
   const meetingTitle =
     searchParams.get('title') ?? 'RealTime Meeting Translate';
 
@@ -50,7 +53,7 @@ function RecorderPage() {
   const [status, setStatus] = useState('Ready');
   const [translatorSettings, setTranslatorSettings] =
     useState<TranslatorSettings | null>(null);
-  const [deepgramSettings] =
+  const [deepgramSettings, setDeepgramSettings] =
     useState<DeepgramSettings>(initialDeepgramSettings);
   const [direction, setDirection] = useState<TranslationDirection>(() =>
     initialSourceLanguage === 'vi' && initialTargetLanguage === 'ja'
@@ -113,14 +116,31 @@ function RecorderPage() {
         setStatus('Cannot load translator settings.');
       });
 
+    loadDeepgramSettings()
+      .then((storedSettings) => {
+        if (isMounted) {
+          setDeepgramSettings({
+            ...storedSettings,
+            model: initialDeepgramSettings.model,
+          });
+        }
+      })
+      .catch((error) => {
+        console.warn('Cannot load Deepgram settings:', error);
+
+        if (isMounted) {
+          setDeepgramSettings(initialDeepgramSettings);
+        }
+      });
+
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [initialDeepgramSettings]);
 
-  const cleanupRealtimeSession = (): void => {
+  const cleanupRealtimeSession = useCallback((): void => {
     cleanupTranslationRouter();
-  };
+  }, [cleanupTranslationRouter]);
 
   const stopDeepgramSession = (): void => {
     deepgramClientRef.current?.finalize();
@@ -166,7 +186,7 @@ function RecorderPage() {
     language: string,
     sampleRate: number
   ): Promise<void> => {
-    const apiKey = await getStoredDeepgramApiKey();
+    const apiKey = deepgramSettings.apiKey.trim();
 
     if (apiKey.length === 0) {
       throw new Error(DEEPGRAM_ERROR_MESSAGES.apiKeyMissing);
@@ -177,6 +197,7 @@ function RecorderPage() {
         ...createDeepgramOptions({
           apiKey,
           language,
+          model: deepgramSettings.model,
         }),
         sampleRate,
       },
@@ -224,6 +245,12 @@ function RecorderPage() {
 
   const startRecording = async (): Promise<void> => {
     if (isStartingRef.current || isConnecting || isRecording) {
+      return;
+    }
+
+    if (!deepgramSettings.apiKey.trim()) {
+      resetRecorderState('Missing Deepgram API key.');
+      alert('Please input Deepgram API key in popup.');
       return;
     }
 
@@ -459,7 +486,7 @@ function RecorderPage() {
       void cleanupMediaResources();
       void notifyRecordingStatusChanged(false);
     };
-  }, []);
+  }, [cleanupRealtimeSession]);
 
   return (
     <main className="recorder-page">
@@ -677,51 +704,6 @@ function getDeepgramStatusLabel(state: DeepgramConnectionState): string {
     case 'idle':
     default:
       return 'Ready';
-  }
-}
-
-async function getStoredDeepgramApiKey(): Promise<string> {
-  const localValue = getLocalStorageApiKey();
-
-  if (localValue) {
-    return localValue;
-  }
-
-  if (typeof chrome === 'undefined' || !chrome.storage?.local) {
-    return '';
-  }
-
-  return new Promise((resolve) => {
-    chrome.storage.local.get(
-      ['deepgramApiKey', 'deepgram.apiKey', 'DEEPGRAM_API_KEY'],
-      (items: Record<string, unknown>) => {
-        const runtimeError = chrome.runtime.lastError;
-
-        if (runtimeError) {
-          resolve('');
-          return;
-        }
-
-        const value =
-          items.deepgramApiKey ??
-          items['deepgram.apiKey'] ??
-          items.DEEPGRAM_API_KEY;
-
-        resolve(typeof value === 'string' ? value.trim() : '');
-      }
-    );
-  });
-}
-
-function getLocalStorageApiKey(): string {
-  try {
-    return (
-      localStorage.getItem('deepgramApiKey') ??
-      localStorage.getItem('DEEPGRAM_API_KEY') ??
-      ''
-    ).trim();
-  } catch {
-    return '';
   }
 }
 

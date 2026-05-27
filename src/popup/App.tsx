@@ -52,18 +52,19 @@ function App() {
         console.warn('Cannot load translator settings:', error);
       });
 
-    if (!deepgramSettings) {
-      loadDeepgramSettings()
-        .then((settings) => {
-          if (isMounted) {
-            setDeepgramSettings(settings);
-          }
-        })
-        .catch((error) => {
-          console.warn('Cannot load Deepgram settings:', error);
+    loadDeepgramSettings()
+      .then((settings) => {
+        if (isMounted) {
+          setDeepgramSettings(settings);
+        }
+      })
+      .catch((error) => {
+        console.warn('Cannot load Deepgram settings:', error);
+
+        if (isMounted) {
           setDeepgramSettings(DEFAULT_DEEPGRAM_SETTINGS);
-        });
-    }
+        }
+      });
 
     return () => {
       isMounted = false;
@@ -138,6 +139,11 @@ function App() {
 
   const startSession = async (): Promise<void> => {
     if (isStartingRef.current || isOpeningRecorder || isRunning || isRecorderOpen) {
+      return;
+    }
+
+    if (!deepgramSettings.apiKey.trim()) {
+      alert('Vui lòng nhập Deepgram API key.');
       return;
     }
 
@@ -294,6 +300,7 @@ function App() {
             disabled={isBusy || isRunning || isOpeningRecorder || isRecorderOpen}
             onChange={(event) => {
               const next: DeepgramSettings = {
+                ...deepgramSettings,
                 model: event.target.value === 'nova-2' ? 'nova-2' : 'nova-3',
               };
 
@@ -304,6 +311,37 @@ function App() {
             <option value="nova-3">Nova 3</option>
             <option value="nova-2">Nova 2</option>
           </select>
+        </label>
+        <label className="field">
+          <span>Deepgram API key</span>
+          <span>
+            {translatorSettings.mode === 'default'
+              ? 'Groq API key'
+              : 'Provider API key'}
+          </span>
+
+          <input
+            type="password"
+            value={deepgramSettings.apiKey}
+            disabled={isBusy || isRunning || isOpeningRecorder || isRecorderOpen}
+            placeholder={
+              translatorSettings.mode === 'default' ? 'gsk_...' : 'API key'
+            }
+            onChange={(event) => {
+              const next: DeepgramSettings = {
+                ...deepgramSettings,
+                apiKey: event.target.value,
+              };
+
+              setDeepgramSettings(next);
+              void saveDeepgramSettings(next);
+            }}
+          />
+
+          <p className="field-hint">
+            Create your key from Deepgram Console, then paste it here. The key is
+            stored locally in Chrome storage.
+          </p>
         </label>
       </section>
 
