@@ -5,9 +5,12 @@ import {
   createDeepgramOptions,
 } from '../stt';
 import type { DeepgramConnectionState } from '../stt';
+import { loadTranslationSettings } from '../shared/storage';
+import { TranslationRouter } from '../translation';
 import { startMockRealtimeConversation } from '../features/recorder/mocks/mockRealtimeConversation';
-import type { TranslationDirection } from '../features/recorder/transcript/types';
+import type { NormalizedTranscriptEvent, TranslationDirection } from '../features/recorder/transcript/types';
 import { useTranscriptStream } from '../features/recorder/transcript/useTranscriptStream';
+import { normalizeTranslationResponse } from '../features/recorder/translation/normalizeTranslation';
 import { useTranslationStream } from '../features/recorder/translation/useTranslationStream';
 import './Recorder.css';
 import {
@@ -83,12 +86,17 @@ function RecorderPage() {
   const audioStreamRef = useRef<MediaStream | null>(null);
   const deepgramClientRef = useRef<DeepgramWebSocketClient | null>(null);
   const stopMockConversationRef = useRef<(() => void) | null>(null);
+  const translationAbortRef = useRef<AbortController | null>(null);
   const conversationScrollRef = useRef<HTMLDivElement | null>(null);
   const isStartingRef = useRef(false);
   const isStoppingRef = useRef(false);
   const isUnmountedRef = useRef(false);
   const pcmChunkCountRef = useRef(0);
 
+  const abortPendingTranslation = (): void => {
+    translationAbortRef.current?.abort();
+    translationAbortRef.current = null;
+  };
   useEffect(() => {
     let isMounted = true;
 
@@ -154,6 +162,76 @@ function RecorderPage() {
     setStatus(nextStatus);
   };
 
+  const translateText = async (params: {
+    text: string;
+    transcriptId?: string;
+    isFinal: boolean;
+  }): Promise<void> => {
+    const text = params.text.trim();
+
+    if (!text) {
+      return;
+    }
+
+    abortPendingTranslation();
+
+    const controller = new AbortController();
+    translationAbortRef.current = controller;
+
+    try {
+      const settings = await loadTranslationSettings();
+
+      if (
+        isUnmountedRef.current ||
+        translationAbortRef.current !== controller
+      ) {
+        return;
+      }
+
+      const router = new TranslationRouter({
+        ...settings,
+        sourceLanguage,
+        targetLanguage,
+      });
+
+      const result = await router.translate({
+        text,
+        sourceLanguage,
+        targetLanguage,
+        signal: controller.signal,
+      });
+
+      if (
+        isUnmountedRef.current ||
+        translationAbortRef.current !== controller
+      ) {
+        return;
+      }
+
+      const translationEvent = normalizeTranslationResponse({
+        transcriptId: params.transcriptId,
+        sourceText: text,
+        translatedText: result.text,
+        isFinal: params.isFinal,
+        direction,
+      });
+
+      if (translationEvent) {
+        handleTranslationEvent(translationEvent);
+      }
+    } catch (error) {
+      if (isAbortError(error)) {
+        return;
+      }
+
+      console.warn('Translation request failed.');
+    } finally {
+      if (translationAbortRef.current === controller) {
+        translationAbortRef.current = null;
+      }
+    }
+  };
+
   /**
    * Starts a Deepgram WebSocket session and routes normalized transcript events
    * into the RMT-25 transcript stream. RMT-24 only owns the STT connection here;
@@ -185,11 +263,20 @@ function RecorderPage() {
             isFinal: payload.isFinal,
             speechFinal: payload.speechFinal,
             timestamp: payload.receivedAt,
-            source: 'deepgram' as const,
+            source: 'deepgram',
           };
 
-          handleTranscriptEvent(transcriptEvent);
-          void translateTranscriptEvent(transcriptEvent);
+          handleTranscriptEvent(transcriptEvent as NormalizedTranscriptEvent);
+          void translateTranscriptEvent(transcriptEvent as NormalizedTranscriptEvent);
+
+          if (payload.isFinal) {
+            void translateText({
+              text: payload.text,
+              transcriptId: transcriptEvent.id,
+              isFinal: true,
+            });
+          }
+
         },
       }
     );
@@ -264,6 +351,7 @@ function RecorderPage() {
 
     try {
       setStatus('Choose an audio source...');
+      abortPendingTranslation();
       clearTranscript();
       clearTranslation();
       cleanupMockConversation();
@@ -339,11 +427,11 @@ function RecorderPage() {
             return;
           }
 
-          console.error('[Recorder] PCM audio pipeline error:', error);
-          setStatus('PCM audio pipeline error.');
-          void stopRecording();
-        },
-      });
+      mediaRecorder.onstop = () => {
+        abortPendingTranslation();
+        cleanupMockConversation();
+        stopDeepgramSession();
+        cleanupMediaResources();
 
       audioPipelineRef.current = audioPipeline;
 
@@ -362,6 +450,16 @@ function RecorderPage() {
       try {
         await startDeepgramSession(sourceLanguage);
       } catch (error) {
+        const activeMediaRecorder = mediaRecorderRef.current;
+
+        if (
+          isUnmountedRef.current ||
+          !activeMediaRecorder ||
+          activeMediaRecorder.state === 'inactive'
+        ) {
+          return;
+        }
+
         console.warn('[deepgram] fallback to mock conversation', error);
         startMockConversation();
         setStatus('Recording with mock data');
@@ -369,6 +467,7 @@ function RecorderPage() {
     } catch (error) {
       console.error(error);
 
+      abortPendingTranslation();
       cleanupMockConversation();
       stopDeepgramSession();
       await cleanupMediaResources();
@@ -398,12 +497,14 @@ function RecorderPage() {
   };
 
   const clearConversation = (): void => {
+    abortPendingTranslation();
     cleanupTranslationRouter();
     clearTranscript();
     clearTranslation();
   };
 
   const closeRecorderWindow = (): void => {
+    abortPendingTranslation();
     cleanupMockConversation();
     stopDeepgramSession();
     void cleanupMediaResources();
@@ -464,6 +565,7 @@ function RecorderPage() {
 
     return () => {
       isUnmountedRef.current = true;
+      abortPendingTranslation();
       cleanupMockConversation();
       stopDeepgramSession();
       void cleanupMediaResources();
@@ -653,6 +755,10 @@ function getLanguagesFromDirection(direction: TranslationDirection): {
   return direction === 'ja-vi'
     ? { sourceLanguage: 'ja', targetLanguage: 'vi' }
     : { sourceLanguage: 'vi', targetLanguage: 'ja' };
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === 'AbortError';
 }
 
 function stopTracks(stream?: MediaStream): void {
