@@ -5,23 +5,22 @@ import {
   createDeepgramOptions,
 } from '../stt';
 import type { DeepgramConnectionState } from '../stt';
-import { loadTranslationSettings } from '../shared/storage';
-import { TranslationRouter } from '../translation';
-import { startMockRealtimeConversation } from '../features/recorder/mocks/mockRealtimeConversation';
-import type { NormalizedTranscriptEvent, TranslationDirection } from '../features/recorder/transcript/types';
-import { useTranscriptStream } from '../features/recorder/transcript/useTranscriptStream';
-import { normalizeTranslationResponse } from '../features/recorder/translation/normalizeTranslation';
-import { useTranslationStream } from '../features/recorder/translation/useTranslationStream';
-import './Recorder.css';
 import {
   loadTranslatorSettings,
   type TranslatorSettings,
 } from '../features/translator/translatorSettings';
 import { useTranslationRouter } from '../features/translator/useTranslationRouter';
+import type {
+  NormalizedTranscriptEvent,
+  TranslationDirection,
+} from '../features/recorder/transcript/types';
+import { useTranscriptStream } from '../features/recorder/transcript/useTranscriptStream';
+import { useTranslationStream } from '../features/recorder/translation/useTranslationStream';
 import { createPcmAudioPipeline } from './audio/pcmAudioPipeline';
 import type { PcmAudioPipeline } from './audio/pcmTypes';
 import { PCM_AUDIO } from './audio/pcmConstants';
 import { RUNTIME_MESSAGE_TYPE } from '../shared/constants';
+import './Recorder.css';
 
 const languages = [
   { label: 'English', value: 'en' },
@@ -40,10 +39,8 @@ function RecorderPage() {
   const [isRecording, setIsRecording] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
   const [status, setStatus] = useState('Ready');
-
   const [translatorSettings, setTranslatorSettings] =
     useState<TranslatorSettings | null>(null);
-
   const [direction, setDirection] = useState<TranslationDirection>(() =>
     initialSourceLanguage === 'vi' && initialTargetLanguage === 'ja'
       ? 'vi-ja'
@@ -85,18 +82,12 @@ function RecorderPage() {
   const displayStreamRef = useRef<MediaStream | null>(null);
   const audioStreamRef = useRef<MediaStream | null>(null);
   const deepgramClientRef = useRef<DeepgramWebSocketClient | null>(null);
-  const stopMockConversationRef = useRef<(() => void) | null>(null);
-  const translationAbortRef = useRef<AbortController | null>(null);
   const conversationScrollRef = useRef<HTMLDivElement | null>(null);
   const isStartingRef = useRef(false);
   const isStoppingRef = useRef(false);
   const isUnmountedRef = useRef(false);
   const pcmChunkCountRef = useRef(0);
 
-  const abortPendingTranslation = (): void => {
-    translationAbortRef.current?.abort();
-    translationAbortRef.current = null;
-  };
   useEffect(() => {
     let isMounted = true;
 
@@ -116,9 +107,7 @@ function RecorderPage() {
     };
   }, []);
 
-  const cleanupMockConversation = (): void => {
-    stopMockConversationRef.current?.();
-    stopMockConversationRef.current = null;
+  const cleanupRealtimeSession = (): void => {
     cleanupTranslationRouter();
   };
 
@@ -162,82 +151,10 @@ function RecorderPage() {
     setStatus(nextStatus);
   };
 
-  const translateText = async (params: {
-    text: string;
-    transcriptId?: string;
-    isFinal: boolean;
-  }): Promise<void> => {
-    const text = params.text.trim();
-
-    if (!text) {
-      return;
-    }
-
-    abortPendingTranslation();
-
-    const controller = new AbortController();
-    translationAbortRef.current = controller;
-
-    try {
-      const settings = await loadTranslationSettings();
-
-      if (
-        isUnmountedRef.current ||
-        translationAbortRef.current !== controller
-      ) {
-        return;
-      }
-
-      const router = new TranslationRouter({
-        ...settings,
-        sourceLanguage,
-        targetLanguage,
-      });
-
-      const result = await router.translate({
-        text,
-        sourceLanguage,
-        targetLanguage,
-        signal: controller.signal,
-      });
-
-      if (
-        isUnmountedRef.current ||
-        translationAbortRef.current !== controller
-      ) {
-        return;
-      }
-
-      const translationEvent = normalizeTranslationResponse({
-        transcriptId: params.transcriptId,
-        sourceText: text,
-        translatedText: result.text,
-        isFinal: params.isFinal,
-        direction,
-      });
-
-      if (translationEvent) {
-        handleTranslationEvent(translationEvent);
-      }
-    } catch (error) {
-      if (isAbortError(error)) {
-        return;
-      }
-
-      console.warn('Translation request failed.');
-    } finally {
-      if (translationAbortRef.current === controller) {
-        translationAbortRef.current = null;
-      }
-    }
-  };
-
-  /**
-   * Starts a Deepgram WebSocket session and routes normalized transcript events
-   * into the RMT-25 transcript stream. RMT-24 only owns the STT connection here;
-   * RMT-25 remains responsible for transcript state and rendering.
-   */
-  const startDeepgramSession = async (language: string): Promise<void> => {
+  const startDeepgramSession = async (
+    language: string,
+    sampleRate: number
+  ): Promise<void> => {
     const apiKey = await getStoredDeepgramApiKey();
 
     if (apiKey.length === 0) {
@@ -245,10 +162,13 @@ function RecorderPage() {
     }
 
     const deepgramClient = new DeepgramWebSocketClient(
-      createDeepgramOptions({
-        apiKey,
-        language,
-      }),
+      {
+        ...createDeepgramOptions({
+          apiKey,
+          language,
+        }),
+        sampleRate,
+      },
       {
         onStateChange: (state) => {
           setStatus(getDeepgramStatusLabel(state));
@@ -257,7 +177,7 @@ function RecorderPage() {
           setStatus(DEEPGRAM_ERROR_MESSAGES.clientErrorStatus);
         },
         onTranscript: (payload) => {
-          const transcriptEvent = {
+          const transcriptEvent: NormalizedTranscriptEvent = {
             id: crypto.randomUUID(),
             text: payload.text,
             isFinal: payload.isFinal,
@@ -266,17 +186,8 @@ function RecorderPage() {
             source: 'deepgram',
           };
 
-          handleTranscriptEvent(transcriptEvent as NormalizedTranscriptEvent);
-          void translateTranscriptEvent(transcriptEvent as NormalizedTranscriptEvent);
-
-          if (payload.isFinal) {
-            void translateText({
-              text: payload.text,
-              transcriptId: transcriptEvent.id,
-              isFinal: true,
-            });
-          }
-
+          handleTranscriptEvent(transcriptEvent);
+          void translateTranscriptEvent(transcriptEvent);
         },
       }
     );
@@ -298,20 +209,6 @@ function RecorderPage() {
       setStatus(DEEPGRAM_ERROR_MESSAGES.clientErrorStatus);
       throw error;
     }
-  };
-
-  const startMockConversation = (): void => {
-    cleanupMockConversation();
-
-    stopMockConversationRef.current = startMockRealtimeConversation({
-      direction,
-      onTranscriptEvent: (transcriptEvent) => {
-        handleTranscriptEvent(transcriptEvent);
-        void translateTranscriptEvent(transcriptEvent);
-      },
-
-      onTranslationEvent: () => undefined,
-    });
   };
 
   const startRecording = async (): Promise<void> => {
@@ -351,10 +248,9 @@ function RecorderPage() {
 
     try {
       setStatus('Choose an audio source...');
-      abortPendingTranslation();
+      cleanupRealtimeSession();
       clearTranscript();
       clearTranslation();
-      cleanupMockConversation();
       stopDeepgramSession();
 
       const displayMediaOptions = {
@@ -409,6 +305,7 @@ function RecorderPage() {
         chunkDurationMs: PCM_AUDIO.DEFAULT_CHUNK_DURATION_MS,
         onChunk: (chunk) => {
           pcmChunkCountRef.current += 1;
+          deepgramClientRef.current?.sendAudio(chunk.data);
 
           if (
             pcmChunkCountRef.current === 1 ||
@@ -427,11 +324,11 @@ function RecorderPage() {
             return;
           }
 
-      mediaRecorder.onstop = () => {
-        abortPendingTranslation();
-        cleanupMockConversation();
-        stopDeepgramSession();
-        cleanupMediaResources();
+          console.warn('[Recorder] PCM audio pipeline error:', error);
+          setStatus('Audio pipeline error.');
+          void stopRecording();
+        },
+      });
 
       audioPipelineRef.current = audioPipeline;
 
@@ -441,40 +338,23 @@ function RecorderPage() {
         };
       });
 
+      await startDeepgramSession(sourceLanguage, audioPipeline.sampleRate);
+
       isStartingRef.current = false;
       setIsConnecting(false);
       setIsRecording(true);
       setStatus('Recording');
       void notifyRecordingStatusChanged(true);
-
-      try {
-        await startDeepgramSession(sourceLanguage);
-      } catch (error) {
-        const activeMediaRecorder = mediaRecorderRef.current;
-
-        if (
-          isUnmountedRef.current ||
-          !activeMediaRecorder ||
-          activeMediaRecorder.state === 'inactive'
-        ) {
-          return;
-        }
-
-        console.warn('[deepgram] fallback to mock conversation', error);
-        startMockConversation();
-        setStatus('Recording with mock data');
-      }
     } catch (error) {
       console.error(error);
 
-      abortPendingTranslation();
-      cleanupMockConversation();
+      cleanupRealtimeSession();
       stopDeepgramSession();
       await cleanupMediaResources();
       resetRecorderState('Ready');
       void notifyRecordingStatusChanged(false);
 
-      alert('You canceled source selection or Chrome blocked capture.');
+      alert(getStartRecordingErrorMessage(error));
     }
   };
 
@@ -485,7 +365,7 @@ function RecorderPage() {
 
     isStoppingRef.current = true;
     setStatus('Stopping...');
-    cleanupMockConversation();
+    cleanupRealtimeSession();
     stopDeepgramSession();
     isStartingRef.current = false;
     setIsConnecting(false);
@@ -497,15 +377,13 @@ function RecorderPage() {
   };
 
   const clearConversation = (): void => {
-    abortPendingTranslation();
-    cleanupTranslationRouter();
+    cleanupRealtimeSession();
     clearTranscript();
     clearTranslation();
   };
 
   const closeRecorderWindow = (): void => {
-    abortPendingTranslation();
-    cleanupMockConversation();
+    cleanupRealtimeSession();
     stopDeepgramSession();
     void cleanupMediaResources();
     resetRecorderState('Stopped');
@@ -531,12 +409,12 @@ function RecorderPage() {
   const partialConversationCard =
     partialTranscript || partialTranslation
       ? {
-        id: 'partial-conversation-card',
-        transcriptText:
-          partialTranscript || partialTranslation?.sourceText || '',
-        translatedText: partialTranslation?.translatedText ?? '',
-        isFinal: false,
-      }
+          id: 'partial-conversation-card',
+          transcriptText:
+            partialTranscript || partialTranslation?.sourceText || '',
+          translatedText: partialTranslation?.translatedText ?? '',
+          isFinal: false,
+        }
       : null;
 
   const conversationCards = partialConversationCard
@@ -565,8 +443,7 @@ function RecorderPage() {
 
     return () => {
       isUnmountedRef.current = true;
-      abortPendingTranslation();
-      cleanupMockConversation();
+      cleanupRealtimeSession();
       stopDeepgramSession();
       void cleanupMediaResources();
       void notifyRecordingStatusChanged(false);
@@ -757,10 +634,6 @@ function getLanguagesFromDirection(direction: TranslationDirection): {
     : { sourceLanguage: 'vi', targetLanguage: 'ja' };
 }
 
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === 'AbortError';
-}
-
 function stopTracks(stream?: MediaStream): void {
   stream?.getTracks().forEach((track) => track.stop());
 }
@@ -835,6 +708,14 @@ function getLocalStorageApiKey(): string {
   } catch {
     return '';
   }
+}
+
+function getStartRecordingErrorMessage(error: unknown): string {
+  if (error instanceof Error && error.message) {
+    return error.message;
+  }
+
+  return 'You canceled source selection or Chrome blocked capture.';
 }
 
 async function notifyRecordingStatusChanged(
