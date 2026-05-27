@@ -1,6 +1,6 @@
 export type DeepgramClientOptions = {
   apiKey: string;
-  model: string;
+  model: DeepgramSttModel;
   language: string;
   sampleRate: number;
   channels: number;
@@ -10,6 +10,8 @@ export type DeepgramClientOptions = {
   punctuate: boolean;
   smartFormat: boolean;
 };
+
+export type DeepgramSttModel = 'nova-2' | 'nova-3';
 
 export type DeepgramConnectionState =
   | 'idle'
