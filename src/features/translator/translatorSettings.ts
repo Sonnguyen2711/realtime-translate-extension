@@ -1,5 +1,16 @@
 export const TRANSLATOR_SETTINGS_STORAGE_KEY = 'rmt.translator.settings';
 
+export const DEFAULT_GROQ_TRANSLATOR_MODEL = 'llama-3.3-70b-versatile';
+
+export const GROQ_TRANSLATOR_MODEL_OPTIONS = [
+  { label: 'Llama 3.1 8B Instant', value: 'llama-3.1-8b-instant' },
+  { label: 'Llama 3.3 70B Versatile', value: 'llama-3.3-70b-versatile' },
+  { label: 'GPT OSS 20B', value: 'openai/gpt-oss-20b' },
+  { label: 'GPT OSS 120B', value: 'openai/gpt-oss-120b' },
+  { label: 'Qwen3 32B', value: 'qwen/qwen3-32b' },
+  { label: 'Llama 4 Scout 17B', value: 'meta-llama/llama-4-scout-17b-16e-instruct' },
+] as const;
+
 export type DefaultGroqTranslatorSettings = {
   mode: 'default';
   provider: 'groq';
@@ -22,7 +33,7 @@ export type TranslatorSettings =
 export const DEFAULT_TRANSLATOR_SETTINGS: TranslatorSettings = {
   mode: 'default',
   provider: 'groq',
-  model: 'llama-3.3-70b-versatile',
+  model: DEFAULT_GROQ_TRANSLATOR_MODEL,
   apiKey: '',
 };
 

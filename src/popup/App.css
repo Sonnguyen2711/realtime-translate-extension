@@ -33,6 +33,7 @@ body {
 }
 
 button,
+input,
 select {
   font: inherit;
 }
@@ -197,14 +198,20 @@ select {
   gap: 8px;
 }
 
+card>.field+.field {
+  margin-top: 14px;
+}
+
 .field span {
   font-size: 12px;
   font-weight: 800;
   color: var(--rmt-muted);
 }
 
+.field input,
 .field select {
   width: 100%;
+  min-width: 0;
   height: 42px;
   padding: 0 12px;
   border: 1px solid rgba(138, 140, 143, 0.35);
@@ -214,6 +221,7 @@ select {
   outline: none;
 }
 
+.field input:focus,
 .field select:focus {
   border-color: var(--rmt-red);
   box-shadow: 0 0 0 3px rgba(215, 25, 32, 0.12);
@@ -368,7 +376,7 @@ select {
   background: var(--rmt-gray-soft);
 }
 
-.caption > span {
+.caption>span {
   width: 34px;
   height: 34px;
   display: grid;
@@ -381,7 +389,7 @@ select {
   background: linear-gradient(135deg, var(--rmt-red), var(--rmt-red-dark));
 }
 
-.caption.translated > span {
+.caption.translated>span {
   background: linear-gradient(135deg, var(--rmt-gray-dark), var(--rmt-red));
 }
 

@@ -21,6 +21,10 @@ import type { PcmAudioPipeline } from './audio/pcmTypes';
 import { PCM_AUDIO } from './audio/pcmConstants';
 import { RUNTIME_MESSAGE_TYPE } from '../shared/constants';
 import './Recorder.css';
+import {
+  normalizeDeepgramSettings,
+  type DeepgramSettings,
+} from '../stt/deepgramSettings';
 
 const languages = [
   { label: 'English', value: 'en' },
@@ -28,11 +32,16 @@ const languages = [
   { label: 'Japanese', value: 'ja' },
 ];
 
+
 function RecorderPage() {
   const searchParams = new URLSearchParams(window.location.search);
 
   const initialSourceLanguage = searchParams.get('sourceLanguage') ?? 'ja';
   const initialTargetLanguage = searchParams.get('targetLanguage') ?? 'vi';
+  const initialDeepgramModel = searchParams.get('deepgramModel');
+  const initialDeepgramSettings = normalizeDeepgramSettings({
+    model: initialDeepgramModel,
+  });
   const meetingTitle =
     searchParams.get('title') ?? 'RealTime Meeting Translate';
 
@@ -41,6 +50,8 @@ function RecorderPage() {
   const [status, setStatus] = useState('Ready');
   const [translatorSettings, setTranslatorSettings] =
     useState<TranslatorSettings | null>(null);
+  const [deepgramSettings] =
+    useState<DeepgramSettings>(initialDeepgramSettings);
   const [direction, setDirection] = useState<TranslationDirection>(() =>
     initialSourceLanguage === 'vi' && initialTargetLanguage === 'ja'
       ? 'vi-ja'
@@ -409,12 +420,12 @@ function RecorderPage() {
   const partialConversationCard =
     partialTranscript || partialTranslation
       ? {
-          id: 'partial-conversation-card',
-          transcriptText:
-            partialTranscript || partialTranslation?.sourceText || '',
-          translatedText: partialTranslation?.translatedText ?? '',
-          isFinal: false,
-        }
+        id: 'partial-conversation-card',
+        transcriptText:
+          partialTranscript || partialTranslation?.sourceText || '',
+        translatedText: partialTranslation?.translatedText ?? '',
+        isFinal: false,
+      }
       : null;
 
   const conversationCards = partialConversationCard
@@ -540,7 +551,11 @@ function RecorderPage() {
             <span className="language-chip">
               {sourceLabel} - {targetLabel}
             </span>
+            <span className="language-chip">
+              Deepgram {deepgramSettings.model}
+            </span>
           </div>
+
 
           <div className="recorder-progress">
             <div

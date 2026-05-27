@@ -3,11 +3,19 @@ import { RUNTIME_MESSAGE_TYPE } from '../shared/constants';
 import './App.css';
 
 import {
+  DEFAULT_GROQ_TRANSLATOR_MODEL,
   DEFAULT_TRANSLATOR_SETTINGS,
+  GROQ_TRANSLATOR_MODEL_OPTIONS,
   loadTranslatorSettings,
   saveTranslatorSettings,
   type TranslatorSettings,
 } from '../features/translator/translatorSettings';
+import {
+  DEFAULT_DEEPGRAM_SETTINGS,
+  loadDeepgramSettings,
+  saveDeepgramSettings,
+  type DeepgramSettings,
+} from '../stt/deepgramSettings';
 
 const languages = [
   { label: 'English', value: 'en' },
@@ -24,6 +32,8 @@ function App() {
 
   const [translatorSettings, setTranslatorSettings] =
     useState<TranslatorSettings>(DEFAULT_TRANSLATOR_SETTINGS);
+  const [deepgramSettings, setDeepgramSettings] =
+    useState<DeepgramSettings>(DEFAULT_DEEPGRAM_SETTINGS);
 
   const isBusy = false;
   const isStartingRef = useRef(false);
@@ -42,10 +52,23 @@ function App() {
         console.warn('Cannot load translator settings:', error);
       });
 
+    if (!deepgramSettings) {
+      loadDeepgramSettings()
+        .then((settings) => {
+          if (isMounted) {
+            setDeepgramSettings(settings);
+          }
+        })
+        .catch((error) => {
+          console.warn('Cannot load Deepgram settings:', error);
+          setDeepgramSettings(DEFAULT_DEEPGRAM_SETTINGS);
+        });
+    }
+
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [deepgramSettings]);
 
   const isRecorderOpen = recorderWindowId !== null;
   const canStart = !isRunning && !isBusy && !isOpeningRecorder && !isRecorderOpen;
@@ -144,6 +167,7 @@ function App() {
 
       recorderUrl.searchParams.set('sourceLanguage', sourceLanguage);
       recorderUrl.searchParams.set('targetLanguage', targetLanguage);
+      recorderUrl.searchParams.set('deepgramModel', deepgramSettings.model);
 
       const openedRecorder = await openRecorderWindow(recorderUrl);
 
@@ -162,6 +186,12 @@ function App() {
   };
 
   const statusLabel = isRunning ? 'Recording audio' : 'Ready';
+  const hasCustomGroqModel =
+    translatorSettings.mode === 'default' &&
+    translatorSettings.model.trim().length > 0 &&
+    !GROQ_TRANSLATOR_MODEL_OPTIONS.some(
+      (modelOption) => modelOption.value === translatorSettings.model
+    );
   const statusDescription = isRunning
     ? 'Audio recording is running in recorder window.'
     : isRecorderOpen
@@ -254,6 +284,30 @@ function App() {
       </section>
 
       <section className="card">
+        <p className="section-label">Speech to Text</p>
+
+        <label className="field">
+          <span>Deepgram STT model</span>
+
+          <select
+            value={deepgramSettings.model}
+            disabled={isBusy || isRunning || isOpeningRecorder || isRecorderOpen}
+            onChange={(event) => {
+              const next: DeepgramSettings = {
+                model: event.target.value === 'nova-2' ? 'nova-2' : 'nova-3',
+              };
+
+              setDeepgramSettings(next);
+              void saveDeepgramSettings(next);
+            }}
+          >
+            <option value="nova-3">Nova 3</option>
+            <option value="nova-2">Nova 2</option>
+          </select>
+        </label>
+      </section>
+
+      <section className="card">
         <p className="section-label">Translator provider</p>
 
         <label className="field">
@@ -269,7 +323,7 @@ function App() {
                 const next: TranslatorSettings = {
                   mode: 'default',
                   provider: 'groq',
-                  model: 'llama-3.3-70b-versatile',
+                  model: DEFAULT_GROQ_TRANSLATOR_MODEL,
                   apiKey: translatorSettings.apiKey,
                 };
 
@@ -319,24 +373,47 @@ function App() {
         <label className="field">
           <span>Model</span>
 
-          <input
-            value={translatorSettings.model}
-            disabled={isBusy || isRunning || isOpeningRecorder || isRecorderOpen}
-            placeholder={
-              translatorSettings.mode === 'default'
-                ? 'llama-3.3-70b-versatile'
-                : 'gpt-4o-mini'
-            }
-            onChange={(event) => {
-              const next: TranslatorSettings = {
-                ...translatorSettings,
-                model: event.target.value,
-              };
+          {translatorSettings.mode === 'default' ? (
+            <select
+              value={translatorSettings.model}
+              disabled={isBusy || isRunning || isOpeningRecorder || isRecorderOpen}
+              onChange={(event) => {
+                const next: TranslatorSettings = {
+                  ...translatorSettings,
+                  model: event.target.value,
+                };
+                setTranslatorSettings(next);
+                void saveTranslatorSettings(next);
+              }}
+            >
+              {hasCustomGroqModel && (
+                <option value={translatorSettings.model}>
+                  {translatorSettings.model}
+                </option>
+              )}
 
-              setTranslatorSettings(next);
-              void saveTranslatorSettings(next);
-            }}
-          />
+              {GROQ_TRANSLATOR_MODEL_OPTIONS.map((modelOption) => (
+                <option key={modelOption.value} value={modelOption.value}>
+                  {modelOption.label}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              value={translatorSettings.model}
+              disabled={isBusy || isRunning || isOpeningRecorder || isRecorderOpen}
+              placeholder="gpt-4o-mini"
+              onChange={(event) => {
+                const next: TranslatorSettings = {
+                  ...translatorSettings,
+                  model: event.target.value,
+                };
+
+                setTranslatorSettings(next);
+                void saveTranslatorSettings(next);
+              }}
+            />
+          )}
         </label>
 
         <label className="field">
@@ -411,7 +488,7 @@ function App() {
           Settings
         </button>
       </nav>
-    </main>
+    </main >
   );
 }
 
