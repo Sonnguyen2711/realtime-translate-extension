@@ -9,6 +9,7 @@ export type RawTranslationEvent = {
   translatedText?: string;
   isFinal?: boolean;
   direction: TranslationDirection;
+  sequenceId?: number;
 };
 
 export function normalizeTranslationResponse(
@@ -30,6 +31,7 @@ export function normalizeTranslationResponse(
     isFinal: raw.isFinal === true,
     timestamp,
     direction: raw.direction,
+    sequenceId: raw.sequenceId,
     source: 'model',
   };
 }

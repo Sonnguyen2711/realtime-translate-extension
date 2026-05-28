@@ -7,8 +7,10 @@ import type {
 import { normalizeTranslationResponse } from '../recorder/translation/normalizeTranslation';
 import type { TranslatorSettings } from './translatorSettings';
 import { translateWithOpenAICompatible } from './openAICompatibleTranslator';
+import { TRANSLATOR_ERROR_MESSAGES } from './translatorMessages';
 
 const GROQ_OPENAI_COMPATIBLE_BASE_URL = 'https://api.groq.com/openai/v1';
+const PARTIAL_TRANSLATION_DEBOUNCE_MS = 350;
 
 type UseTranslationRouterParams = {
     translatorSettings: TranslatorSettings | null;
@@ -27,50 +29,72 @@ export function useTranslationRouter({
     onTranslationEvent,
     onError,
 }: UseTranslationRouterParams) {
-    const latestStartedSeqRef = useRef(0);
-    const latestFinalSeqRef = useRef(0);
-    const abortControllerRef = useRef<AbortController | null>(null);
+    const latestSequenceIdRef = useRef(0);
+    const latestFinalSequenceIdRef = useRef(0);
+    const partialDebounceTimerRef = useRef<number | null>(null);
+    const partialAbortControllerRef = useRef<AbortController | null>(null);
+    const finalAbortControllersRef = useRef<Set<AbortController>>(new Set());
 
-    const translateTranscriptEvent = useCallback(
-        async (transcript: NormalizedTranscriptEvent): Promise<void> => {
-            if (!translatorSettings || !transcript.text.trim()) {
+    const clearPartialDebounce = useCallback((): void => {
+        if (partialDebounceTimerRef.current === null) {
+            return;
+        }
+
+        window.clearTimeout(partialDebounceTimerRef.current);
+        partialDebounceTimerRef.current = null;
+    }, []);
+
+    const abortPartialTranslation = useCallback((): void => {
+        partialAbortControllerRef.current?.abort();
+        partialAbortControllerRef.current = null;
+    }, []);
+
+    const abortFinalTranslations = useCallback((): void => {
+        finalAbortControllersRef.current.forEach((controller) => {
+            controller.abort();
+        });
+        finalAbortControllersRef.current.clear();
+    }, []);
+
+    const resolveBaseUrl = useCallback((): string | null => {
+        if (!translatorSettings) {
+            return null;
+        }
+
+        if (!translatorSettings.apiKey.trim()) {
+            onError?.(TRANSLATOR_ERROR_MESSAGES.missingApiKey);
+            return null;
+        }
+
+        if (!translatorSettings.model.trim()) {
+            onError?.(TRANSLATOR_ERROR_MESSAGES.missingModel);
+            return null;
+        }
+
+        const baseUrl =
+            translatorSettings.mode === 'default'
+                ? GROQ_OPENAI_COMPATIBLE_BASE_URL
+                : translatorSettings.baseUrl;
+
+        if (!baseUrl.trim()) {
+            onError?.(TRANSLATOR_ERROR_MESSAGES.missingCustomBaseUrl);
+            return null;
+        }
+
+        return baseUrl;
+    }, [translatorSettings, onError]);
+
+    const translateNow = useCallback(
+        async (
+            transcript: NormalizedTranscriptEvent,
+            sequenceId: number,
+            abortController: AbortController
+        ): Promise<void> => {
+            const baseUrl = resolveBaseUrl();
+
+            if (!baseUrl || !translatorSettings) {
                 return;
             }
-
-            if (!translatorSettings.apiKey.trim()) {
-                onError?.('Missing translator API key.');
-                return;
-            }
-
-            if (!translatorSettings.model.trim()) {
-                onError?.('Missing translator model.');
-                return;
-            }
-
-            const seq = latestStartedSeqRef.current + 1;
-            latestStartedSeqRef.current = seq;
-
-            if (transcript.isFinal) {
-                latestFinalSeqRef.current = seq;
-            }
-
-            const baseUrl =
-                translatorSettings.mode === 'default'
-                    ? GROQ_OPENAI_COMPATIBLE_BASE_URL
-                    : translatorSettings.baseUrl;
-
-            if (!baseUrl.trim()) {
-                onError?.('Missing custom translator base URL.');
-                return;
-            }
-
-            // Partial transcript thay đổi liên tục, nên hủy request partial cũ.
-            if (!transcript.isFinal) {
-                abortControllerRef.current?.abort();
-            }
-
-            const abortController = new AbortController();
-            abortControllerRef.current = abortController;
 
             try {
                 const translatedText = await translateWithOpenAICompatible({
@@ -83,14 +107,18 @@ export function useTranslationRouter({
                     signal: abortController.signal,
                 });
 
-                // Chặn partial cũ trả về sau final.
-                if (!transcript.isFinal && seq < latestFinalSeqRef.current) {
-                    return;
-                }
+                if (!transcript.isFinal) {
+                    // Ignore old partial results that return after a final result.
+                    // Prevent partial translations from overwriting the final result.
+                    if (sequenceId < latestFinalSequenceIdRef.current) {
+                        return;
+                    }
 
-                // Chặn partial cũ overwrite partial mới hơn.
-                if (!transcript.isFinal && seq !== latestStartedSeqRef.current) {
-                    return;
+                    // Ignore old partial results that return after a newer partial result.
+                    // Prevent stale partial translations from overwriting the UI.
+                    if (sequenceId !== latestSequenceIdRef.current) {
+                        return;
+                    }
                 }
 
                 const translationEvent = normalizeTranslationResponse({
@@ -99,6 +127,7 @@ export function useTranslationRouter({
                     translatedText,
                     isFinal: transcript.isFinal,
                     direction,
+                    sequenceId,
                 });
 
                 if (translationEvent) {
@@ -111,6 +140,12 @@ export function useTranslationRouter({
 
                 console.error('Translation failed:', error);
                 onError?.(getErrorMessage(error));
+            } finally {
+                if (transcript.isFinal) {
+                    finalAbortControllersRef.current.delete(abortController);
+                } else if (partialAbortControllerRef.current === abortController) {
+                    partialAbortControllerRef.current = null;
+                }
             }
         },
         [
@@ -120,15 +155,76 @@ export function useTranslationRouter({
             direction,
             onTranslationEvent,
             onError,
+            resolveBaseUrl,
+        ]
+    );
+
+    const cancelPendingPartialTranslation = useCallback((): void => {
+        clearPartialDebounce();
+        abortPartialTranslation();
+    }, [clearPartialDebounce, abortPartialTranslation]);
+
+    const translateTranscriptEvent = useCallback(
+        async (transcript: NormalizedTranscriptEvent): Promise<void> => {
+            if (!translatorSettings || !transcript.text.trim()) {
+                return;
+            }
+
+            const sequenceId = latestSequenceIdRef.current + 1;
+            latestSequenceIdRef.current = sequenceId;
+
+            // Any new transcript event makes the previous partial translation outdated.
+            cancelPendingPartialTranslation();
+
+            if (transcript.isFinal) {
+                latestFinalSequenceIdRef.current = Math.max(
+                    latestFinalSequenceIdRef.current,
+                    sequenceId
+                );
+
+                // Final transcripts must be translated immediately:
+                // Do not abort other final translation requests.
+                const finalAbortController = new AbortController();
+                finalAbortControllersRef.current.add(finalAbortController);
+
+                await translateNow(transcript, sequenceId, finalAbortController);
+                return;
+            }
+
+            // Partial transcripts change frequently, so they should not be translated immediately.
+            // Wait 350ms, then call the translation model only if there is no newer partial/final transcript.
+            partialDebounceTimerRef.current = window.setTimeout(() => {
+                partialDebounceTimerRef.current = null;
+
+                if (
+                    sequenceId !== latestSequenceIdRef.current ||
+                    sequenceId < latestFinalSequenceIdRef.current
+                ) {
+                    return;
+                }
+
+                const partialAbortController = new AbortController();
+                partialAbortControllerRef.current = partialAbortController;
+
+                void translateNow(transcript, sequenceId, partialAbortController);
+            }, PARTIAL_TRANSLATION_DEBOUNCE_MS);
+        },
+        [
+            translatorSettings,
+            clearPartialDebounce,
+            abortPartialTranslation,
+            translateNow,
         ]
     );
 
     const cleanupTranslationRouter = useCallback((): void => {
-        abortControllerRef.current?.abort();
-        abortControllerRef.current = null;
-        latestStartedSeqRef.current = 0;
-        latestFinalSeqRef.current = 0;
-    }, []);
+        clearPartialDebounce();
+        abortPartialTranslation();
+        abortFinalTranslations();
+
+        latestSequenceIdRef.current = 0;
+        latestFinalSequenceIdRef.current = 0;
+    }, [clearPartialDebounce, abortPartialTranslation, abortFinalTranslations]);
 
     return {
         translateTranscriptEvent,
