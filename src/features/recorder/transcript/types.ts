@@ -21,6 +21,7 @@ export type NormalizedTranslationEvent = {
   isFinal: boolean;
   timestamp: number;
   direction: TranslationDirection;
+  sequenceId?: number;
   source: TranslationSource;
 };
 

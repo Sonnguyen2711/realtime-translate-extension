@@ -9,6 +9,7 @@ export type MockTranslationEvent = {
   translatedText: string;
   isFinal: boolean;
   direction: TranslationDirection;
+  sequenceId?: number;
 };
 
 export function normalizeMockTranslationEvent(
@@ -30,6 +31,7 @@ export function normalizeMockTranslationEvent(
     isFinal: event.isFinal,
     timestamp,
     direction: event.direction,
+    sequenceId: event.sequenceId,
     source: 'mock',
   };
 }
